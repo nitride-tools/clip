@@ -14,10 +14,10 @@ Get the latest build from [Releases](https://github.com/nitride-tools/clip/relea
 | --- | --- | --- |
 | Windows 10/11 | `Nitride.Clip_<version>_x64-setup.exe` | Installer, per user, no admin rights. Registers Nitride Clip under "Open with" for video files. |
 | Windows 10/11 | `Nitride-Clip_<version>_x64-portable.exe` | Single file, nothing installed. Needs the WebView2 runtime, which Windows 10 and 11 include. |
-| macOS (Apple Silicon) | `Nitride.Clip_<version>_aarch64.dmg` | Compiles in CI; not yet run on a Mac. |
+| macOS (Apple Silicon) | `Nitride.Clip_<version>_aarch64.dmg` | Drag to Applications. Not notarised; see below. |
 | Linux | `.deb`, `.rpm`, `.AppImage` | Needs WebKitGTK 4.1 and GStreamer plugins for playback. |
 
-The builds are not code-signed. On Windows, SmartScreen shows a warning: choose "More info", then "Run anyway". To update, run a newer installer over the old one; settings are kept.
+The builds are not code-signed. On Windows, SmartScreen shows a warning: choose "More info", then "Run anyway". On macOS the app is only ad-hoc signed, so the first launch is blocked: open System Settings → Privacy & Security and choose "Open Anyway". If macOS says the app "is damaged and can't be opened" (0.1.0 and earlier), run `xattr -dr com.apple.quarantine "/Applications/Nitride Clip.app"` in Terminal. To update, run a newer installer over the old one; settings are kept.
 
 Nitride Clip needs ffmpeg and can download it on first run (see [ffmpeg](#ffmpeg)).
 

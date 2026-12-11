@@ -49,6 +49,7 @@
       { "ext": ["ts", "mts", "m2ts"], "name": "MPEG transport stream", "description": "MPEG transport stream", "mimeType": "video/mp2t", "role": "Viewer" },
       { "ext": ["flv"], "name": "Flash video", "description": "Flash video", "mimeType": "video/x-flv", "role": "Viewer" },
       { "ext": ["wmv"], "name": "Windows Media video", "description": "Windows Media video", "mimeType": "video/x-ms-wmv", "role": "Viewer" }
-    ]
+    ],
+    "macOS": { "signingIdentity": "-" }
   }
 }
