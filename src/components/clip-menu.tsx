@@ -1,6 +1,7 @@
-import { Clipboard, ExternalLink, Folder, FolderInput, FolderOpen, ListEnd, ListPlus, Pencil, Play, Trash2 } from "lucide-react";
+import { Clipboard, ExternalLink, Folder, FolderInput, FolderOpen, Forward, ListEnd, ListPlus, Pencil, Play, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { SendToSub } from "@/components/send-to";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
@@ -16,6 +17,7 @@ export const keyText = (keys: string[]) => keys.map((k) => (k === "Mod" ? mod : 
 const ICONS: Record<ItemId, ReactNode> = {
   open: <Play />,
   player: <ExternalLink />,
+  send: <Forward />,
   reel: <ListPlus />,
   queue: <ListEnd />,
   rename: <Pencil />,
@@ -34,6 +36,8 @@ export interface MenuAt {
   targets: ClipEntry[];
   /** Open with the move list showing. */
   move?: boolean;
+  /** Open with the Send to list showing. */
+  send?: boolean;
 }
 
 /** `choose` is null for "Choose folder…". */
@@ -73,6 +77,8 @@ export function ClipMenu({ at, model, places, actions, onClose, onClosed }: { at
               {g.map((item) =>
                 item.id === "move" ? (
                   <MoveEntry key={item.id} item={item} at={at} places={places} actions={actions} />
+                ) : item.id === "send" ? (
+                  <SendToSub key={item.id} paths={at.targets.map((t) => t.path)} label={item.label} open={at.send} />
                 ) : (
                   <Entry key={item.id} item={item} onSelect={() => actions.act(item.id, at.targets)} />
                 ),

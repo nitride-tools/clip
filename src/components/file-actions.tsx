@@ -1,5 +1,6 @@
 import { Clipboard, ExternalLink, FolderOpen } from "lucide-react";
 import { toast } from "sonner";
+import { SendToButton } from "@/components/send-to";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api, errorText } from "@/lib/api";
@@ -15,8 +16,8 @@ export function run(f: () => Promise<void>, ok?: string) {
   };
 }
 
-/** Copy, show in folder and open, for one output. */
-export function FileActions({ output }: { output: string }) {
+/** Copy, show in folder, open and send to, for one output. `sendOpen`/`onSendOpen` let a shortcut open Send to. */
+export function FileActions({ output, sendOpen, onSendOpen }: { output: string; sendOpen?: boolean; onSendOpen?: (v: boolean) => void }) {
   return (
     <>
       <Tooltip label="Copy file">
@@ -34,6 +35,7 @@ export function FileActions({ output }: { output: string }) {
           <ExternalLink />
         </Button>
       </Tooltip>
+      <SendToButton paths={[output]} open={sendOpen} onOpenChange={onSendOpen} />
     </>
   );
 }

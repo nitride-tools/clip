@@ -1,3 +1,4 @@
+mod app;
 mod clip;
 mod export;
 mod files;
@@ -11,6 +12,10 @@ mod probe;
 mod proc;
 mod queue;
 mod settings;
+// Verbatim from the template (never edit it here). Clip keeps its own settings migration, so
+// `migrate_dir` and its helpers are unused.
+#[allow(dead_code)]
+mod suite;
 mod tools;
 mod update;
 #[cfg(test)]
@@ -189,14 +194,30 @@ fn queue_open(app: &AppHandle, paths: Vec<PathBuf>) {
     }
 }
 
-/// File arguments (skipping flags), made absolute against `cwd`.
+/// Files in the launch arguments, made absolute against `cwd`. Follows the Nitride launch
+/// contract (`suite::parse_launch`): `--from=`, `--action=` (Clip only opens), `--list=<file>`, `--`.
 fn file_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBuf> {
-    args.into_iter()
-        .filter(|a| !a.starts_with('-'))
-        .map(PathBuf::from)
-        .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
-        .filter(|p| p.is_file())
-        .collect()
+    suite::parse_launch(args, cwd).paths.into_iter().map(PathBuf::from).filter(|p| p.is_file()).collect()
+}
+
+// ---------- hand-off to other Nitride apps ----------
+
+/// Tools that take the whole selection: installed first, then public ones to get.
+#[tauri::command]
+async fn suite_targets(paths: Vec<String>) -> Vec<suite::Target> {
+    tokio::task::spawn_blocking(move || suite::find_targets(app::TOOL.id, &paths)).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn suite_send(id: String, action: Option<String>, paths: Vec<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || suite::send(app::TOOL.id, &id, action.as_deref(), &paths)).await.map_err(|e| e.to_string())?
+}
+
+/// Opens the releases page of a public tool that is not installed.
+#[tauri::command]
+fn suite_get(id: String) -> Result<(), String> {
+    let url = suite::get_url(&id).ok_or_else(|| format!("{id}: no public release"))?;
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
 // ---------- ffmpeg ----------
@@ -1180,6 +1201,11 @@ pub fn run() {
         .setup(move |app| {
             let config_file = app.path().app_config_dir()?.join("settings.json");
             migrate_settings(&config_file);
+            // Announce Clip to the other Nitride apps; never blocks startup.
+            let version = app.package_info().version.to_string();
+            std::thread::spawn(move || {
+                let _ = suite::announce(&app::TOOL, &version);
+            });
             let data_dir = app.path().app_data_dir()?;
             let cache = Cache { root: app.path().app_cache_dir()? };
             std::fs::create_dir_all(&cache.root)?;
@@ -1252,7 +1278,10 @@ pub fn run() {
             trash_file,
             ensure_dir,
             rename_file,
-            move_files
+            move_files,
+            suite_targets,
+            suite_send,
+            suite_get
         ])
         .build(tauri::generate_context!())
         .expect("error while building application");
@@ -1320,6 +1349,22 @@ mod tests {
         std::fs::write(dir.join("a clip.mp4"), b"x").unwrap();
         let got = file_args(["--flag".into(), "a clip.mp4".into(), "missing.mp4".into()], &dir);
         assert_eq!(got, vec![dir.join("a clip.mp4")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_args_follow_the_launch_contract() {
+        let dir = testutil::temp_dir("contract");
+        for f in ["a.mp4", "-b.mkv", "c.mov"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        let list = dir.join("list.txt");
+        std::fs::write(&list, format!("{}\nmissing.mp4\n", dir.join("c.mov").display())).unwrap();
+        let args = ["--from=probe", "--action=open", &format!("--list={}", list.display()), "--", "a.mp4", "-b.mkv", "folder", "https://example.test/v.mp4"];
+        let got = file_args(args.map(String::from), &dir);
+        assert_eq!(got, vec![dir.join("c.mov"), dir.join("a.mp4"), dir.join("-b.mkv")]);
+        assert!(!list.exists(), "the list file is deleted after reading");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

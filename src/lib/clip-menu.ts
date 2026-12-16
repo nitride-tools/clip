@@ -6,7 +6,7 @@ import { fileName } from "./names.ts";
 import { formatMB } from "./time.ts";
 import { queueWhy, reelAddWhy } from "./reasons.ts";
 
-export type ItemId = "open" | "player" | "reel" | "queue" | "rename" | "copyFile" | "copyPath" | "reveal" | "move" | "trash";
+export type ItemId = "open" | "player" | "send" | "reel" | "queue" | "rename" | "copyFile" | "copyPath" | "reveal" | "move" | "trash";
 
 export interface MenuItem {
   id: ItemId;
@@ -38,6 +38,7 @@ export interface MenuContext {
 export const KEYS: Record<ItemId, string[]> = {
   open: ["Enter"],
   player: ["Mod", "Enter"],
+  send: ["Mod", "Shift", "H"],
   reel: ["Shift", "R"],
   queue: ["Mod", "Shift", "B"],
   rename: ["F2"],
@@ -56,18 +57,20 @@ export function clipMenu(targets: readonly Target[], ctx: MenuContext): ClipMenu
   const item = (id: ItemId, label: string, extra: Partial<MenuItem> = {}): MenuItem => ({ id, label, keys: KEYS[id], ...extra });
   const reel = item("reel", "Add to reel", { why: reelAddWhy(targets.filter((t) => ctx.inReel(t.path)).length, n) });
   const queue = item("queue", "Add to queue", { why: queueWhy(ctx.ready) });
+  // Shown only when another Nitride app takes the clips (the UI asks the backend).
+  const send = item("send", "Send to");
   const move = item("move", "Move to folder…");
   const trash = item("trash", "Move to trash", { danger: true });
   if (many) {
     return {
       header: `${noun(n, "clip", "clips")} · ${formatMB(targets.reduce((a, t) => a + t.size, 0))}`,
-      groups: [[reel, queue], [item("copyFile", "Copy files"), item("copyPath", "Copy paths"), move], [trash]],
+      groups: [[reel, queue, send], [item("copyFile", "Copy files"), item("copyPath", "Copy paths"), move], [trash]],
     };
   }
   return {
     header: null,
     groups: [
-      [item("open", "Open"), item("player", "Open in default player")],
+      [item("open", "Open"), item("player", "Open in default player"), send],
       [reel, queue],
       [item("rename", "Rename"), item("copyFile", "Copy file"), item("copyPath", "Copy path"), item("reveal", "Show in folder"), move],
       [trash],

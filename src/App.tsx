@@ -741,6 +741,9 @@ export default function App() {
         case "o":
           exporter.current?.openFolder();
           return true;
+        case "h":
+          exporter.current?.sendResult();
+          return true;
         case "x":
           exporter.current?.cancel();
           return true;

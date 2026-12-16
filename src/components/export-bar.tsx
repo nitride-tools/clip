@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { Segmented } from "@/components/ui/tabs";
 import { Tooltip, Why } from "@/components/ui/tooltip";
 import { FileActions, fileName, run } from "@/components/file-actions";
+import { SendToButton, sendEntries } from "@/components/send-to";
 import { JobProgress } from "@/components/job-progress";
 import {
   api, errorText, type ExportOptions, type ExportPrefs, type Format, fileUrl, type Goal,
@@ -21,7 +22,7 @@ import {
 } from "@/lib/api";
 import { FRAME_DEFAULT, type Frame, nudgeFrame, zoomFrame } from "@/lib/frame";
 import { allTracks, ASPECTS, BUILTIN_PRESETS, cycleAspect, cycleStyle, effectCount, effectiveEffects, effectiveTransition, exportOptions, FORMATS, filesOptions, isAudioFormat, isLossless, LOSSLESS, resolvedFps, resolvedResolution, summaryText, tickedCount, withAspect } from "@/lib/export-prefs";
-import { COPY_WHY, exportWhy, frameWhy, NO_ASPECT, formatItemWhy, formatWhy, fpsItemWhy, mixedAnyway, NO_VIDEO, pictureWhy, resolutionItemWhy, separateWhy, tracksWhy } from "@/lib/reasons";
+import { COPY_WHY, exportWhy, frameWhy, NO_APPS, NO_ASPECT, formatItemWhy, formatWhy, fpsItemWhy, mixedAnyway, NO_VIDEO, pictureWhy, resolutionItemWhy, separateWhy, tracksWhy } from "@/lib/reasons";
 import { explainPiece, flatten, length as pieceLength, type Reel, toPieces, total as reelTotal } from "@/lib/reel";
 import { jobSummary, queuedLabel, type Result, runningJob, waiting } from "@/lib/queue";
 import type { QueueState } from "@/lib/use-queue";
@@ -34,6 +35,8 @@ export interface ExportHandle {
   toggleJoin(): void;
   /** Every file of the last export on the clipboard. */
   copyResult(): void;
+  /** Send to for every file of the last export. */
+  sendResult(): void;
   /** One output per file, each whole, with the current settings (one job). */
   startFiles(paths: string[]): void;
   /** Export as is, when the bar offers it. */
@@ -309,6 +312,8 @@ export function ExportBar({
   const openFolder = useCallback(() => void api.ensureDir(exportDir).then(() => api.openPath(exportDir)).catch((e) => toast.error(errorText(e))), [exportDir]);
   const resultRef = useRef(result);
   resultRef.current = result;
+  /** Send to of the last export, open from the keyboard. */
+  const [sendOpen, setSendOpen] = useState(false);
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const frameAct = (to: (f: Frame) => Frame) => {
@@ -370,6 +375,11 @@ export function ExportBar({
           .copyFiles(r.outcomes.map((o) => o.output))
           .then(() => toast.success(r.outcomes.length > 1 ? "Copied files to clipboard" : "Copied to clipboard"))
           .catch((e) => toast.error(errorText(e)));
+      },
+      sendResult: () => {
+        const paths = resultRef.current?.outcomes.map((o) => o.output) ?? [];
+        if (paths.length === 0) return;
+        void sendEntries(paths).then((e) => (e.length > 0 ? setSendOpen(true) : toast(NO_APPS)));
       },
     }),
     // biome-ignore lint/correctness/useExhaustiveDependencies: previewRef is read at call time
@@ -457,7 +467,7 @@ export function ExportBar({
             onExport={() => void startReel()}
           />
             ))}
-      {result && <ResultRow result={result} onDismiss={() => setResult(null)} />}
+      {result && <ResultRow result={result} sendOpen={sendOpen} onSendOpen={setSendOpen} onDismiss={() => setResult(null)} />}
       <div className="flex flex-wrap items-center gap-1.5">
         {multi && (
           <Tooltip label={<>One file per segment, or all joined into one <Kbd>Ctrl</Kbd> <Kbd>J</Kbd></>}>
@@ -747,9 +757,11 @@ function QueueLine({ queue, onOpen }: { queue: QueueState; onOpen: () => void })
   );
 }
 
-function ResultRow({ result, onDismiss }: { result: Result; onDismiss: () => void }) {
+type SendProps = { sendOpen: boolean; onSendOpen: (v: boolean) => void };
+
+function ResultRow({ result, sendOpen, onSendOpen, onDismiss }: { result: Result; onDismiss: () => void } & SendProps) {
   const { outcomes } = result;
-  if (outcomes.length > 1 || result.failures.length > 0) return <ResultList result={result} onDismiss={onDismiss} />;
+  if (outcomes.length > 1 || result.failures.length > 0) return <ResultList result={result} sendOpen={sendOpen} onSendOpen={onSendOpen} onDismiss={onDismiss} />;
   const o = outcomes[0];
   const name = fileName(o.output);
   return (
@@ -785,6 +797,7 @@ function ResultRow({ result, onDismiss }: { result: Result; onDismiss: () => voi
             <ExternalLink />
           </Button>
         </Tooltip>
+        <SendToButton paths={[o.output]} open={sendOpen} onOpenChange={onSendOpen} />
         <Tooltip label="Dismiss">
           <Button size="icon-sm" variant="ghost" aria-label="Dismiss" onClick={onDismiss}>
             <X />
@@ -795,8 +808,8 @@ function ResultRow({ result, onDismiss }: { result: Result; onDismiss: () => voi
   );
 }
 
-/** Several outputs: one row each under a header with Copy all. */
-function ResultList({ result, onDismiss }: { result: Result; onDismiss: () => void }) {
+/** Several outputs: one row each under a header with Copy all and Send to. */
+function ResultList({ result, sendOpen, onSendOpen, onDismiss }: { result: Result; onDismiss: () => void } & SendProps) {
   const { outcomes } = result;
   const total = outcomes.reduce((n, o) => n + o.size, 0);
   const { failures } = result;
@@ -817,6 +830,7 @@ function ResultList({ result, onDismiss }: { result: Result; onDismiss: () => vo
             </Button>
           </Tooltip>
         )}
+        {outcomes.length > 0 && <SendToButton paths={outcomes.map((o) => o.output)} open={sendOpen} onOpenChange={onSendOpen} />}
         <Tooltip label="Dismiss">
           <Button size="icon-sm" variant="ghost" aria-label="Dismiss" onClick={onDismiss}>
             <X />

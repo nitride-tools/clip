@@ -5,6 +5,7 @@ import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } f
 import { toast } from "sonner";
 import { ClipMenu, type MenuAt, TrashDialog } from "@/components/clip-menu";
 import { ClipRow, FolderRow, NoteRow } from "@/components/clip-rows";
+import { sendEntries } from "@/components/send-to";
 import { EmptyState } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -18,6 +19,7 @@ import { firstRowAt, flatten, resortByLength, type Row, rowHeight, type TreeNode
 import { filesOptions } from "@/lib/export-prefs";
 import { followEntry } from "@/lib/follow";
 import { fileName, parentOf } from "@/lib/names";
+import { NO_APPS } from "@/lib/reasons";
 import * as sel from "@/lib/selection";
 import { formatMB } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -443,17 +445,18 @@ export function ClipList({
         if (clips.length > 1) setConfirm(clips);
         else void trash(clips);
         break;
+      case "send":
       case "move":
         break;
     }
   };
 
   /** Opens the menu for `e` at a point, or under the row of the focused clip. */
-  const openMenu = (e: ClipEntry, at: { x: number; y: number; align: "start" | "end" }, move?: boolean) => setMenu({ ...at, targets: targetsFor(e), move });
-  const menuAtRow = (e: ClipEntry, i: number, move?: boolean) => {
+  const openMenu = (e: ClipEntry, at: { x: number; y: number; align: "start" | "end" }, move?: boolean, send?: boolean) => setMenu({ ...at, targets: targetsFor(e), move, send });
+  const menuAtRow = (e: ClipEntry, i: number, move?: boolean, send?: boolean) => {
     const box = scroller.current?.getBoundingClientRect();
     if (!box) return;
-    openMenu(e, { x: box.left + 72, y: box.top + tops[i] + rowHeight(rows[i]) - (scroller.current?.scrollTop ?? 0), align: "start" }, move);
+    openMenu(e, { x: box.left + 72, y: box.top + tops[i] + rowHeight(rows[i]) - (scroller.current?.scrollTop ?? 0), align: "start" }, move, send);
   };
 
   const pick = (entry: ClipEntry, ev: React.MouseEvent) => {
@@ -509,7 +512,7 @@ export function ClipList({
     // Ctrl/Cmd/Alt chords belong to the app, except these.
     const chord = k.ctrlKey || k.metaKey || k.altKey;
     const combo = `${k.altKey ? "alt+" : ""}${k.shiftKey ? "shift+" : ""}${k.key.toLowerCase()}`;
-    const own = ["a", "c", "alt+c", "delete", "enter", "shift+enter", "shift+b", "shift+m"];
+    const own = ["a", "c", "alt+c", "delete", "enter", "shift+enter", "shift+b", "shift+h", "shift+m"];
     if (chord && !((k.ctrlKey || k.metaKey) && own.includes(combo))) return;
     const clip = row?.kind === "clip" ? row.entry : null;
     /** What a key acts on: the selection, else the focused clip. */
@@ -538,6 +541,11 @@ export function ClipList({
       case "chord:shift+b":
         if (acts().length === 0) return;
         act("queue", acts());
+        break;
+      case "chord:shift+h":
+        if (!clip) return;
+        // Only into the menu when another app takes the clips.
+        void sendEntries(targetsFor(clip).map((t) => t.path)).then((e) => (e.length > 0 ? menuAtRow(clip, at, false, true) : toast(NO_APPS)));
         break;
       case "chord:shift+m":
         if (!clip) return;

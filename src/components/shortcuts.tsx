@@ -61,6 +61,7 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
       [[["F2"]], "File name"],
       [[[mod, "Shift", "O"]], "Open the export folder"],
       [[[mod, "Shift", "C"]], "Copy all exported files"],
+      [[[mod, "Shift", "H"]], "Send the exported files to another app"],
       [[[mod, "Shift", "X"]], "Cancel the running export"],
     ],
   },
@@ -77,6 +78,7 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
       [[["Enter"]], "Open the file"],
       [[[mod, "C"]], "Copy the file(s)"],
       [[[mod, "Shift", "Enter"]], "Show in folder"],
+      [[[mod, "Shift", "H"]], "Send the file(s) to another app"],
     ],
   },
   {
@@ -112,6 +114,7 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
       [[[mod, "C"]], "Copy the file(s)"],
       [[[mod, "Alt", "C"]], "Copy the path(s)"],
       [[[mod, "Shift", "Enter"]], "Show in folder"],
+      [[[mod, "Shift", "H"]], "Send to another app"],
       [[[mod, "Shift", "M"]], "Move to a folder"],
       [[[mod, "Delete"]], "Move to the trash"],
       [[["Delete"]], "Move to the trash (in Exports)"],

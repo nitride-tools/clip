@@ -9,7 +9,7 @@ const ids = (groups: { id: string }[][]) => groups.map((g) => g.map((i) => i.id)
 test("one clip: open, reel and queue, file actions, trash, in groups without headings", () => {
   const m = clipMenu(t(1), ctx);
   assert.equal(m.header, null);
-  assert.deepEqual(ids(m.groups), ["open,player", "reel,queue", "rename,copyFile,copyPath,reveal,move", "trash"]);
+  assert.deepEqual(ids(m.groups), ["open,player,send", "reel,queue", "rename,copyFile,copyPath,reveal,move", "trash"]);
   assert.equal(m.groups[3][0].danger, true);
   assert.deepEqual(m.groups[2][0].keys, ["F2"]);
 });
@@ -17,7 +17,7 @@ test("one clip: open, reel and queue, file actions, trash, in groups without hea
 test("several clips: a data header and the bulk items only", () => {
   const m = clipMenu(t(5), ctx);
   assert.equal(m.header, "5 clips · 320 MB");
-  assert.deepEqual(ids(m.groups), ["reel,queue", "copyFile,copyPath,move", "trash"]);
+  assert.deepEqual(ids(m.groups), ["reel,queue,send", "copyFile,copyPath,move", "trash"]);
   assert.equal(m.groups[1][0].label, "Copy files");
 });
 

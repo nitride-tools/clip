@@ -99,3 +99,6 @@ export const reelAddWhy = (inReel: number, total: number): string | null => (tot
 
 /** Moving clips into a folder they are all in already. */
 export const MOVE_HERE = "Already in this folder";
+
+/** Send to: no other Nitride app takes these files. */
+export const NO_APPS = "No other apps";

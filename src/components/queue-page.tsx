@@ -3,13 +3,14 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { fileName, FileActions, run } from "@/components/file-actions";
 import { JobProgress } from "@/components/job-progress";
+import { SendToButton, sendEntries } from "@/components/send-to";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/misc";
 import { Tooltip, Why } from "@/components/ui/tooltip";
 import { api, errorText, type QueueJob } from "@/lib/api";
 import { canRetry, focusAfterLeave, isFinished, outputs, runningJob, stepFocus, waiting } from "@/lib/queue";
-import { clearFinishedWhy, moveWhy, noFilesWhy, retryWhy } from "@/lib/reasons";
+import { clearFinishedWhy, moveWhy, NO_APPS, noFilesWhy, retryWhy } from "@/lib/reasons";
 import { formatMB, formatTime } from "@/lib/time";
 import type { QueueState } from "@/lib/use-queue";
 import { cn } from "@/lib/utils";
@@ -47,6 +48,8 @@ function withFiles(job: QueueJob, act: (paths: string[]) => void) {
 export function QueuePage({ queue }: { queue: QueueState }) {
   const { jobs, paused, progress } = queue;
   const [focused, setFocused] = useState<string | null>(null);
+  /** The job whose Send to menu is open from the keyboard. */
+  const [sendFor, setSendFor] = useState<string | null>(null);
   const current = jobs.find((j) => j.id === focused) ?? null;
   const running = runningJob(jobs);
   const queued = waiting(jobs);
@@ -72,6 +75,10 @@ export function QueuePage({ queue }: { queue: QueueState }) {
           if (e.shiftKey) return;
           stop();
           withFiles(current, (p) => void api.copyFiles(p).then(() => toast.success("Copied to clipboard")).catch(fail));
+        } else if ((key === "h" || key === "H") && e.shiftKey) {
+          stop();
+          const id = current.id;
+          withFiles(current, (p) => void sendEntries(p).then((en) => (en.length > 0 ? setSendFor(id) : toast(NO_APPS))));
         } else if (key === "Enter" && e.shiftKey) {
           stop();
           withFiles(current, (p) => void api.reveal(p[0]).catch(fail));
@@ -135,7 +142,7 @@ export function QueuePage({ queue }: { queue: QueueState }) {
         ) : (
           <div className="flex flex-col divide-y divide-line" role="list" aria-label="Exports">
             {jobs.map((job) => (
-              <JobRow key={job.id} job={job} jobs={jobs} focused={job.id === focused} progress={job.state === "running" ? progress : null} onFocus={() => setFocused(job.id)} onLeave={(next) => setFocused(next)} />
+              <JobRow key={job.id} job={job} jobs={jobs} focused={job.id === focused} progress={job.state === "running" ? progress : null} sendOpen={sendFor === job.id} onSendOpen={(v) => setSendFor(v ? job.id : null)} onFocus={() => setFocused(job.id)} onLeave={(next) => setFocused(next)} />
             ))}
           </div>
         )}
@@ -146,7 +153,7 @@ export function QueuePage({ queue }: { queue: QueueState }) {
 
 const STATE_LABEL = { waiting: "Waiting", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled" } as const;
 
-function JobRow({ job, jobs, focused, progress, onFocus, onLeave }: { job: QueueJob; jobs: QueueJob[]; focused: boolean; progress: QueueState["progress"]; onFocus: () => void; onLeave: (next: string | null) => void }) {
+function JobRow({ job, jobs, focused, progress, sendOpen, onSendOpen, onFocus, onLeave }: { job: QueueJob; jobs: QueueJob[]; focused: boolean; progress: QueueState["progress"]; sendOpen: boolean; onSendOpen: (v: boolean) => void; onFocus: () => void; onLeave: (next: string | null) => void }) {
   const files = job.outcomes ?? [];
   const first = files[0];
   const name = first ? fileName(first.output) : job.name;
@@ -188,14 +195,14 @@ function JobRow({ job, jobs, focused, progress, onFocus, onLeave }: { job: Queue
         <span className="truncate text-2xs text-fg-muted tabular">{job.summary}</span>
       </div>
       <div className="flex w-40 min-w-0 items-center justify-end gap-3 @2xl:w-72">{status}</div>
-      <div className="flex w-28 shrink-0 items-center justify-end gap-0.5">
-        <RowActions job={job} jobs={jobs} onLeave={onLeave} />
+      <div className="flex w-32 shrink-0 items-center justify-end gap-0.5">
+        <RowActions job={job} jobs={jobs} sendOpen={sendOpen} onSendOpen={onSendOpen} onLeave={onLeave} />
       </div>
     </div>
   );
 }
 
-function RowActions({ job, jobs, onLeave }: { job: QueueJob; jobs: QueueJob[]; onLeave: (next: string | null) => void }) {
+function RowActions({ job, jobs, sendOpen, onSendOpen, onLeave }: { job: QueueJob; jobs: QueueJob[]; sendOpen: boolean; onSendOpen: (v: boolean) => void; onLeave: (next: string | null) => void }) {
   const finished = isFinished(job);
   const mover = (dir: -1 | 1) => {
     const why = moveWhy(jobs, job.id, dir);
@@ -224,8 +231,8 @@ function RowActions({ job, jobs, onLeave }: { job: QueueJob; jobs: QueueJob[]; o
           </Button>
         </Tooltip>
       )}
-      {job.state === "done" && outputs(job).length === 1 && <FileActions output={outputs(job)[0]} />}
-      {job.state === "done" && outputs(job).length > 1 && <ManyFiles paths={outputs(job)} />}
+      {job.state === "done" && outputs(job).length === 1 && <FileActions output={outputs(job)[0]} sendOpen={sendOpen} onSendOpen={onSendOpen} />}
+      {job.state === "done" && outputs(job).length > 1 && <ManyFiles paths={outputs(job)} sendOpen={sendOpen} onSendOpen={onSendOpen} />}
       <Tooltip label={<>{finished ? "Remove" : "Cancel"} <Kbd>Delete</Kbd></>}>
         <Button size="icon-sm" variant="ghost" aria-label={finished ? "Remove" : "Cancel"} onClick={() => onLeave(dismiss(jobs, job))}>
           <X />
@@ -235,8 +242,8 @@ function RowActions({ job, jobs, onLeave }: { job: QueueJob; jobs: QueueJob[]; o
   );
 }
 
-/** Copy all, show and open for a job that made several files. */
-function ManyFiles({ paths }: { paths: string[] }) {
+/** Copy all, show, open and send to, for a job that made several files. */
+function ManyFiles({ paths, sendOpen, onSendOpen }: { paths: string[]; sendOpen: boolean; onSendOpen: (v: boolean) => void }) {
   return (
     <>
       <Tooltip label="Copy files">
@@ -254,6 +261,7 @@ function ManyFiles({ paths }: { paths: string[] }) {
           <ExternalLink />
         </Button>
       </Tooltip>
+      <SendToButton paths={paths} open={sendOpen} onOpenChange={onSendOpen} />
     </>
   );
 }

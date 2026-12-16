@@ -5,6 +5,7 @@
 #   scripts/shot.sh .shots/menu.png 'xdotool mousemove 900 20 click 1; sleep 0.5'
 #   SHOT_SIZE=720x480 SHOT_WAIT=10 scripts/shot.sh .shots/light.png
 #   SHOT_ARG=/path/to/clip.mp4 scripts/shot.sh .shots/open.png   (file argument, like a double-click)
+#   SHOT_ARGS=$'--from=pdf\n--action=open\n/path/a.pdf' scripts/shot.sh .shots/launch.png   (several arguments, one per line)
 #
 # Arg 2 is an optional bash snippet run inside the X session before the shot
 # (xdotool for mouse/keyboard: `xdotool mousemove X Y click 1`, `xdotool type 'text'`, `xdotool key Return`).
@@ -16,12 +17,13 @@ out="${1:?output png}"; actions="${2:-}"
 mkdir -p "$(dirname "$out")"
 bin="${BIN:-$(find src-tauri/target/debug -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.d' | head -1)}"
 [ -x "$bin" ] || { echo "no debug binary; run: pnpm tauri build --debug --no-bundle" >&2; exit 1; }
-export SHOT_SIZE="${SHOT_SIZE:-960x640}" SHOT_WAIT="${SHOT_WAIT:-6}" OUT="$out" ACTIONS="$actions" APP_BIN="$bin" SHOT_ARG="${SHOT_ARG:-}"
+export SHOT_SIZE="${SHOT_SIZE:-960x640}" SHOT_WAIT="${SHOT_WAIT:-6}" OUT="$out" ACTIONS="$actions" APP_BIN="$bin" SHOT_ARG="${SHOT_ARG:-}" SHOT_ARGS="${SHOT_ARGS:-}"
 unset WAYLAND_DISPLAY
 export GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1
 export XDG_DATA_HOME="${SHOT_HOME:-$PWD/.shots/.data}" XDG_CONFIG_HOME="${SHOT_HOME:-$PWD/.shots/.data}/config" XDG_CACHE_HOME="${SHOT_HOME:-$PWD/.shots/.data}/cache"
 xvfb-run -a -e "$(dirname "$out")/xvfb.log" -s "-screen 0 ${SHOT_SIZE}x24 -nolisten tcp" bash -c '
-  "$APP_BIN" ${SHOT_ARG:+"$SHOT_ARG"} >"$(dirname "$OUT")/app.log" 2>&1 &
+  args=(); [ -n "$SHOT_ARG" ] && args+=("$SHOT_ARG"); [ -n "$SHOT_ARGS" ] && mapfile -t -O "${#args[@]}" args <<< "$SHOT_ARGS"
+  "$APP_BIN" "${args[@]}" >"$(dirname "$OUT")/app.log" 2>&1 &
   pid=$!
   for i in $(seq 1 50); do
     wid=$(xdotool search --onlyvisible --pid $pid 2>/dev/null | tail -1) && [ -n "$wid" ] && break
