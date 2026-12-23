@@ -203,6 +203,7 @@ export default function App() {
     };
   }, []);
 
+  const asked = useRef<{ path: string } | null>(null);
   // Playback starts as soon as the sources are known. Probe, folder list and filmstrip follow.
   const openFile = useCallback(
     async (path: string) => {
@@ -217,10 +218,15 @@ export default function App() {
       durationRef.current = 0;
       setSegs(full(0));
       setStatus({ kind: "loading" });
+      const turn = { path };
+      asked.current = turn;
       let o: OpenInfo;
       try {
         o = await api.openMedia(path);
+        // A later clip was asked for meanwhile.
+        if (asked.current !== turn) return;
       } catch (e) {
+        if (asked.current !== turn) return;
         setOpened(null);
         mediaRef.current = null;
         setStatus({ kind: "error", message: errorText(e) });
@@ -400,8 +406,9 @@ export default function App() {
     [commitReel, openFile],
   );
   const files = clipFiles({
-    mediaRef, durationRef, segMemory, segsRef, reelRef, hist, player, resume, setSelection, commitReel, editReel, openFile,
+    mediaRef, asked, durationRef, segMemory, segsRef, reelRef, hist, player, resume, setSelection, commitReel, editReel, openFile,
     closeFile: () => {
+      asked.current = null;
       mediaRef.current = null;
       durationRef.current = 0;
       setOpened(null);

@@ -12,6 +12,8 @@ import type { Segments } from "./segments.ts";
 /** What the app keeps that is named by a clip's path. */
 export interface ClipState {
   mediaRef: RefObject<OpenInfo | null>;
+  /** The clip last asked for; it is ahead of `mediaRef` while that one is still opening. */
+  asked: RefObject<{ path: string } | null>;
   durationRef: RefObject<number>;
   segMemory: RefObject<Record<string, Segments>>;
   segsRef: RefObject<Segments>;
@@ -62,7 +64,8 @@ export function clipFiles(c: ClipState) {
     }
     const moves = result === undefined ? new Map<string, string>() : moved(result);
     if (moves.size > 0) apply(moves);
-    if (hit) {
+    // Not when another clip was asked for meanwhile: that one stays.
+    if (hit && c.asked.current?.path === hit.path) {
       const to = follow(moves, hit.path);
       c.resume.current = { path: to, time };
       if (to !== hit.path) c.mediaRef.current = { ...hit, path: to, name: fileName(to) };
@@ -87,10 +90,10 @@ export function clipFiles(c: ClipState) {
     try {
       await api.trashFile(path);
     } catch (e) {
-      if (hit) void c.openFile(path);
+      if (hit && c.asked.current?.path === path) void c.openFile(path);
       throw e;
     }
-    if (hit) c.closeFile();
+    if (hit && c.asked.current?.path === path) c.closeFile();
   };
 
   /** Each clip as a whole video at the end of the reel, in the order given; clips in it already are skipped. */

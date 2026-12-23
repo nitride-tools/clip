@@ -68,8 +68,9 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     if old == name {
         return Ok(to);
     }
-    // A change of case alone is the same file on a case-insensitive disk.
-    let same_file = old.eq_ignore_ascii_case(name);
+    // A change of case alone is the same file on a case-insensitive disk, and may be another
+    // file's name on a case-sensitive one.
+    let same_file = old.eq_ignore_ascii_case(name) && is_same(path, &to);
     if to.exists() && !same_file {
         return Err(format!("{name} already exists"));
     }
@@ -78,6 +79,60 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         _ => format!("Could not rename: {e}"),
     })?;
     Ok(to)
+}
+
+/// Whether both names lead to one file.
+fn is_same(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    }
+    // Windows gives the name as stored, whichever case it was asked by.
+    #[cfg(not(unix))]
+    {
+        matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    }
+}
+
+/// Whether deleting `path` would skip the Recycle Bin: Windows has none on network shares and
+/// most removable drives.
+pub fn no_recycle_bin(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetVolumePathNameW(file: *const u16, volume: *mut u16, length: u32) -> i32;
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        // Follows mapped drives and links to where the file really is.
+        let Ok(real) = std::fs::canonicalize(path) else { return false };
+        if real.to_string_lossy().starts_with(r"\\?\UNC\") {
+            return true;
+        }
+        let wide: Vec<u16> = real.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut root = vec![0u16; wide.len() + 1];
+        // SAFETY: both strings end in a zero, and `root` is as long as the length given.
+        let kind = unsafe {
+            if GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) == 0 {
+                return false;
+            }
+            GetDriveTypeW(root.as_ptr())
+        };
+        binless(kind)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// `GetDriveTypeW`: removable (2), network (4), CD (5), RAM disk (6).
+#[cfg(any(windows, test))]
+fn binless(drive_type: u32) -> bool {
+    matches!(drive_type, 2 | 4 | 5 | 6)
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -102,19 +157,55 @@ pub struct MoveReport {
 }
 
 /// Copy to a part file beside the destination, then rename it into place, then remove the source.
-/// For a move across drives, where a plain rename is refused.
+/// For a move across drives, where a plain rename is refused. A source that cannot be removed
+/// means no move: the new copy goes again.
 pub fn copy_then_delete(from: &Path, to: &Path) -> std::io::Result<()> {
+    via_part(to, |part| std::fs::copy(from, part).map(drop))?;
+    when_free(|| std::fs::remove_file(from)).inspect_err(|_| {
+        // Only while the source is certainly still there.
+        if from.try_exists().is_ok_and(|there| there) {
+            remove_copy(to);
+        }
+    })
+}
+
+/// Remove a file we have just copied; the copy of a read-only file is read-only too.
+fn remove_copy(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(mut p) = std::fs::metadata(path).map(|m| m.permissions()) {
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        let _ = std::fs::set_permissions(path, p);
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// `std::fs::copy` that can be stopped between chunks, for files we made ourselves (there are
+/// no times or attributes to keep).
+pub fn copy_stoppable(from: &Path, to: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut source = std::fs::File::open(from)?;
+    let mut copy = std::fs::File::create_new(to)?;
+    let mut chunk = vec![0; 1 << 20];
+    loop {
+        if stop() {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Cancelled"));
+        }
+        match source.read(&mut chunk)? {
+            0 => break,
+            n => copy.write_all(&chunk[..n])?,
+        }
+    }
+    // A share may only report a full disk here.
+    copy.sync_all()
+}
+
+/// Make `to` with `fill`, which writes a part file beside it; a failure leaves neither.
+pub fn via_part(to: &Path, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // A name nothing has: a browser's half-downloaded `name.mp4.part` may be sitting right there.
     let name = to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let part = (0..).map(|n| to.with_file_name(format!("{name}.{}-{n}.part", std::process::id()))).find(|p| !p.exists()).unwrap_or_else(|| to.with_extension("part"));
-    let done = std::fs::copy(from, &part).and_then(|_| {
-        rename_new(&part, to)
-    });
-    if let Err(e) = done {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    std::fs::remove_file(from)
+    fill(&part).and_then(|()| rename_new(&part, to)).inspect_err(|_| remove_copy(&part))
 }
 
 /// Windows refuses to rename a file another process has open. The preview's ffmpeg takes a moment
@@ -256,6 +347,62 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         p.set_readonly(false);
         std::fs::set_permissions(&a, p).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_change_of_case_never_replaces_another_file() {
+        let d = temp_dir("case");
+        std::fs::write(d.join("Clip.mp4"), b"upper").unwrap();
+        // Only a case-sensitive disk can hold both.
+        if !d.join("clip.mp4").exists() {
+            std::fs::write(d.join("clip.mp4"), b"lower").unwrap();
+            assert_eq!(rename(&d.join("Clip.mp4"), "clip.mp4").unwrap_err(), "clip.mp4 already exists");
+            assert_eq!(std::fs::read(d.join("clip.mp4")).unwrap(), b"lower");
+            std::fs::remove_file(d.join("clip.mp4")).unwrap();
+        }
+        rename(&d.join("Clip.mp4"), "clip.mp4").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["clip.mp4"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_source_that_stays_leaves_no_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp_dir("held");
+        std::fs::write(d.join("a.mp4"), b"data").unwrap();
+        // Held open for reading without sharing deletion.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("a.mp4")).unwrap();
+        assert!(copy_then_delete(&d.join("a.mp4"), &d.join("b.mp4")).is_err());
+        drop(held);
+        assert!(d.join("a.mp4").exists());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stopped_copy_leaves_nothing() {
+        let d = temp_dir("stop");
+        std::fs::write(d.join("a.mp4"), vec![7; 3 << 20]).unwrap();
+        let chunks = std::cell::Cell::new(0);
+        let stop = || chunks.replace(chunks.get() + 1) == 1;
+        let e = via_part(&d.join("b.mp4"), |part| copy_stoppable(&d.join("a.mp4"), part, &stop)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        via_part(&d.join("b.mp4"), |part| copy_stoppable(&d.join("a.mp4"), part, &|| false)).unwrap();
+        assert_eq!(std::fs::read(d.join("b.mp4")).unwrap(), vec![7; 3 << 20]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_some_drives_have_no_recycle_bin() {
+        assert!([2, 4, 5, 6].into_iter().all(binless));
+        assert!(![0, 1, 3].into_iter().any(binless));
+        let d = temp_dir("bin");
+        std::fs::write(d.join("a.mp4"), b"a").unwrap();
+        assert!(!no_recycle_bin(&d.join("a.mp4")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

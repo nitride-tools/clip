@@ -114,22 +114,28 @@ fn stage_for(plan: &Plan, pass: usize, retry: u32) -> String {
     }
 }
 
-/// Move `from` to `to`. On another drive the copy is made under a `.part` name and renamed when
-/// complete, so a full disk never leaves a cut-off file that looks finished.
-pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Move our finished file `from` to `to`. On another drive the copy is made under a `.part` name
+/// and renamed when complete, so a full disk never leaves a cut-off file that looks finished.
+/// `stop` cancels that copy.
+pub fn move_file(from: &Path, to: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<()> {
     match crate::files::rename_new(from, to) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => crate::files::copy_then_delete(from, to),
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            crate::files::via_part(to, |part| crate::files::copy_stoppable(from, part, stop))?;
+            // The source sits in a work folder that is cleared anyway.
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
         r => r,
     }
 }
 
 /// Move the finished file into `dir` under `stem`, or `stem-2`, … if that is taken, also when
 /// another program takes the name at this very moment.
-pub fn place(from: &Path, dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf> {
+pub fn place(from: &Path, dir: &Path, stem: &str, ext: &str, stop: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
     let mut tries = 0;
     loop {
         let to = plan::unique_path(dir, stem, ext, |p| p.exists());
-        match move_file(from, &to) {
+        match move_file(from, &to, stop) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 20 => tries += 1,
             r => return r.map(|()| to),
         }
@@ -416,7 +422,8 @@ async fn run_source(
             }
         };
         std::fs::create_dir_all(out_dir).map_err(|e| RunError::msg(format!("Cannot create {}: {e}", out_dir.display())))?;
-        let output = place(&work.join(format!("output.{}", plan.ext)), out_dir, stem, plan.ext).map_err(|e| RunError::msg(format!("Cannot save in {}: {e}", out_dir.display())))?;
+        let cancelled = || *cancel.borrow();
+        let output = place(&work.join(format!("output.{}", plan.ext)), out_dir, stem, plan.ext, &cancelled).map_err(|e| if cancelled() { RunError::Cancelled } else { RunError::msg(format!("Cannot save in {}: {e}", out_dir.display())) })?;
         let encoder = match &plan.encoder {
             Some(e) => format!("{} ({})", e, plan::encoder_label(e)),
             None => plan.summary.encoder.clone(),

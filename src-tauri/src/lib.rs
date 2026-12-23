@@ -1196,7 +1196,7 @@ async fn save_frame(app: AppHandle, state: State<'_, AppState>, path: String, ti
             return Err("ffmpeg found no frame at that time".to_string());
         }
         std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
-        export::place(&tmp, &out_dir, &grab::grab_stem(&input, time), "png").map_err(|e| format!("Cannot save in {}: {e}", out_dir.display()))
+        export::place(&tmp, &out_dir, &grab::grab_stem(&input, time), "png", &|| false).map_err(|e| format!("Cannot save in {}: {e}", out_dir.display()))
     });
     let _ = std::fs::remove_dir_all(&work);
     let output = moved?;
@@ -1335,6 +1335,9 @@ fn open_path(path: String) -> Res<()> {
 async fn trash_file(state: State<'_, AppState>, path: String) -> Res<()> {
     stop_strip(&state);
     off_main(move || {
+        if files::no_recycle_bin(Path::new(&path)) {
+            return Err("No Recycle Bin on this drive".into());
+        }
         // The recycle bin reports a held file in its own way, so ask for the file itself first.
         let free = files::when_free(|| exclusive(Path::new(&path)));
         free.and_then(|()| trash::delete(&path).map_err(std::io::Error::other)).map_err(|e| format!("Could not move to trash: {e}"))
