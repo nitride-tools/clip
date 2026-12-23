@@ -2,6 +2,7 @@ mod app;
 mod clip;
 mod export;
 mod files;
+mod giffit;
 mod fetch;
 mod grab;
 mod library;

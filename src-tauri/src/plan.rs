@@ -418,9 +418,9 @@ pub struct ExportOptions {
     pub volume: Option<f64>,
     #[serde(deserialize_with = "nullable")]
     pub effects: Effects,
-    /// Internal: GIF size-goal retries step the size down.
+    /// Internal: what a GIF size goal scales the picture by (`giffit`); 1 when not set.
     #[serde(skip)]
-    pub gif_step: u32,
+    pub gif_scale: Option<f64>,
 }
 
 impl Default for ExportOptions {
@@ -454,7 +454,7 @@ impl Default for ExportOptions {
             playback_speed: None,
             volume: None,
             effects: Effects::default(),
-            gif_step: 0,
+            gif_scale: None,
         }
     }
 }
@@ -2070,11 +2070,11 @@ fn build_inner(p: &Probe, o: &ExportOptions, caps: &Caps, join: Option<Join>) ->
                 (None, Pick::Source) => display.0,
                 (None, Pick::Value(h)) => scaled(display, h.min(display.0.min(display.1))).0,
             };
-            // Size-goal retries: 80% of the width per step, and fewer frames from the second step.
-            for k in 0..o.gif_step {
-                width = ((width as f64 * 0.8 / 2.0).round() as u32 * 2).max(64);
-                if k >= 1 {
-                    fps = (fps - 3.0).max(6.0);
+            // A size goal: a narrower picture, and fewer frames once it is much narrower.
+            if let Some(q) = o.gif_scale.filter(|q| *q < 1.0) {
+                width = ((width as f64 * q / 2.0).round() as u32 * 2).max(64);
+                if q < 0.6 {
+                    fps = (fps * (q / 0.6).sqrt()).max(fps.min(6.0));
                 }
             }
             let fps = fps.round().max(1.0);
@@ -2567,9 +2567,12 @@ mod tests {
             format!("{HEAD} -ss 1.000 -i in put.mkv -t 3.000 -filter_complex [0:v:0]fps=15,scale=480:-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle[v] -map [v] -c:v gif -an -loop 0 out.x")
         );
         let mut o = opts(1.0, 4.0, Goal::Size { mb: 10.0 }, Format::Gif);
-        o.gif_step = 2;
+        o.gif_scale = Some(0.8);
         let g2 = build(&p, &o, &caps()).unwrap();
-        assert_eq!((g2.summary.width, g2.summary.fps), (Some(308), Some(12.0)));
+        assert_eq!((g2.summary.width, g2.summary.fps), (Some(384), Some(15.0)));
+        o.gif_scale = Some(0.4);
+        let g3 = build(&p, &o, &caps()).unwrap();
+        assert_eq!((g3.summary.width, g3.summary.fps), (Some(192), Some(12.0)));
 
         let mp3 = build(&p, &opts(0.0, 60.0, Goal::Size { mb: 1.0 }, Format::Mp3), &caps()).unwrap();
         assert_eq!(mp3.ext, "mp3");

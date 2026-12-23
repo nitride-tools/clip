@@ -160,7 +160,7 @@ Single-key shortcuts are ignored while a text field has focus.
 
 ## Export goals
 
-- **Under 8 / 10 / 20 / 50 / 500 MB, or a custom size** (MB = 10^6 bytes). The video bitrate comes from the selection length minus the audio, with a 4% margin. CPU x264, x265 and VP9 run two passes by default. The result is then measured: if it is over the limit it is re-encoded at a proportionally lower bitrate (up to 4 more tries; GIFs step down width and fps instead). A file over the target is never delivered. The bitrate never goes above the source's. The preset list is `SIZE_PRESETS` in `src-tauri/src/plan.rs`.
+- **Under 8 / 10 / 20 / 50 / 500 MB, or a custom size** (MB = 10^6 bytes). The video bitrate comes from the selection length minus the audio, with a 4% margin. CPU x264, x265 and VP9 run two passes by default. The result is then measured: if it is over the limit it is re-encoded at a proportionally lower bitrate (up to 4 more tries). A GIF has no bitrate: its width (and, much narrower, its frame rate) is searched for the largest result under the target, usually within 8%, in up to 8 encodes. A file over the target is never delivered. The bitrate never goes above the source's. The preset list is `SIZE_PRESETS` in `src-tauri/src/plan.rs`.
 - **High / medium / low quality**: constant quality (CRF/CQ). The size shown is a rough estimate. The settings dialog takes an exact CRF/CQ number.
 - **Visually lossless**: constant quality at CRF 16 with resolution and frame rate set to Source. It is also a built-in preset. On GPU encoders the same number is the CQ/QP value.
 - **Average bitrate** (settings dialog): a video bitrate in kbps; the size is bitrate × length.

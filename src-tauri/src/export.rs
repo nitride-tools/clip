@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
+use crate::giffit;
 use crate::plan::{self, Caps, ExportOptions, Format, Goal, Piece, Plan};
 use crate::probe::Probe;
 use crate::proc::{run_ffmpeg, RunError, Tick};
@@ -75,13 +76,13 @@ pub fn attempt_progress(t: &Tick, length: f64, pass: usize, passes: usize, stage
     ExportProgress { percent, speed: t.speed, eta: t.speed.map(|s| remaining / s), stage: stage.to_string(), item: 1, items: 1 }
 }
 
+fn too_big(target: u64, size: u64) -> RunError {
+    RunError::msg(format!("Could not get under {:.1} MB (last try {:.2} MB); try a shorter range or a lower resolution", target as f64 / 1e6, size as f64 / 1e6))
+}
+
 /// The next attempt after an output of `size` bytes overshot `target`.
 pub fn shrink(plan: &Plan, opts: &mut ExportOptions, src: &Source, caps: &Caps, size: u64, target: u64) -> Result<Plan, String> {
     let ratio = target as f64 / size as f64 * 0.97;
-    if opts.format == Format::Gif {
-        opts.gif_step += 1;
-        return src.build(opts, caps);
-    }
     match plan.video_bps() {
         Some(v) => {
             let a = plan.audio_bps() as f64;
@@ -326,6 +327,11 @@ async fn run_source(
         let mut note = None;
         let mut retries = 0u32;
         let mut skip_first_pass = false;
+        // A GIF goal: what was tried, and the largest result under it so far (kept as `fit.gif`).
+        let mut gifs: Vec<(f64, u64)> = Vec::new();
+        let full_width = plan.summary.width.unwrap_or(64).max(64) as f64;
+        let mut fit: Option<(Plan, u64)> = None;
+        let fit_file = work.join("fit.gif");
         let size = loop {
             let tmp = work.join(format!("output.{}", plan.ext));
             if plan.is_copy_join() {
@@ -365,19 +371,32 @@ async fn run_source(
             if size == 0 {
                 return Err(RunError::msg("ffmpeg wrote an empty file"));
             }
+            if let Some(t) = target.filter(|_| opts.format == Format::Gif) {
+                gifs.push((opts.gif_scale.unwrap_or(1.0), size));
+                if size <= t && fit.as_ref().is_none_or(|f| size > f.1) {
+                    std::fs::rename(&tmp, &fit_file).map_err(|e| RunError::msg(format!("Cannot write in the work folder: {e}")))?;
+                    fit = Some((plan.clone(), size));
+                }
+                let next = giffit::next_scale(&gifs, t, (64.0 / full_width).min(1.0), 3.0 / full_width).filter(|_| gifs.len() < giffit::MAX_TRIES);
+                if let Some(q) = next {
+                    retries += 1;
+                    opts.gif_scale = Some(q);
+                    plan = src.build(&opts, caps).map_err(RunError::msg)?;
+                    continue;
+                }
+                let Some((best, size)) = fit.take() else { return Err(too_big(t, gifs.iter().map(|g| g.1).min().unwrap_or(size))) };
+                plan = best;
+                std::fs::rename(&fit_file, &tmp).map_err(|e| RunError::msg(format!("Cannot write in the work folder: {e}")))?;
+                break size;
+            }
             match target {
                 Some(t) if size > t => {
                     retries += 1;
                     if retries > MAX_RETRIES {
-                        return Err(RunError::msg(format!(
-                            "Could not get under {:.1} MB (last try {:.2} MB); try a shorter range or a lower resolution",
-                            t as f64 / 1e6,
-                            size as f64 / 1e6
-                        )));
+                        return Err(too_big(t, size));
                     }
-                    let gif = opts.format == Format::Gif;
                     plan = shrink(&plan, &mut opts, src, caps, size, t).map_err(RunError::msg)?;
-                    skip_first_pass = !gif && plan.passes() == 2;
+                    skip_first_pass = plan.passes() == 2;
                     let _ = std::fs::remove_file(&tmp);
                 }
                 _ => break size,

@@ -228,9 +228,10 @@ async fn gif_size_goal_steps_down_until_it_fits() {
     let Some((t, caps, f)) = setup().await else { return };
     // testsrc2 is noisy; 6 s at 480 px won't fit in 600 kB on the first try.
     let (out, p, _) = export(&t, &caps, &f.clip, opts(0.0, 6.0, Goal::Size { mb: 0.6 }, Format::Gif), "gif-fit").await.unwrap();
-    assert!(out.size <= 600_000, "{}", out.size);
+    assert!(out.size <= 600_000 && out.size >= 510_000, "{} after {} tries", out.size, out.retries + 1);
     assert!(out.retries >= 1, "expected at least one retry");
     assert!(p.video.unwrap().width < 480);
+    eprintln!("gif: {} bytes of 600000, {} tries", out.size, out.retries + 1);
 }
 
 #[tokio::test]
