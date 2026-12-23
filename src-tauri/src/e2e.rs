@@ -1,8 +1,10 @@
 //! Real ffmpeg runs against generated clips. Skipped (with a message) when ffmpeg is missing.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::watch;
+
+use crate::testutil::{scratch, shared, Scratch};
 
 use crate::export::{self, ExportProgress, Outcome};
 use crate::plan::{self, Caps, ExportOptions, Format, Goal, Level, Pick, Scope, Transition, TransitionStyle};
@@ -12,6 +14,8 @@ use crate::tools::{self, Tools};
 use crate::library;
 
 struct Fixture {
+    /// Removes `dir` when the last test using the files ends.
+    _scratch: Scratch,
     dir: PathBuf,
     /// 12 s, 1280x720 @ 60 fps, one audio track, high bitrate.
     clip: PathBuf,
@@ -35,13 +39,13 @@ fn ff(ffmpeg: &Path, args: &[&str], out: &Path) {
     assert!(ok, "could not generate {}", out.display());
 }
 
-fn fixture(t: &Tools) -> &'static Fixture {
-    static F: OnceLock<Fixture> = OnceLock::new();
-    F.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("snip-test-e2e-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+fn fixture(t: &Tools) -> Arc<Fixture> {
+    static F: Mutex<Weak<Fixture>> = Mutex::new(Weak::new());
+    shared(&F, || {
+        let own = scratch("e2e");
+        let dir = own.dir.clone();
         let f = Fixture {
+            _scratch: own,
             clip: dir.join("game clip ü.mp4"),
             two: dir.join("obs two tracks.mkv"),
             three: dir.join("three tracks.mkv"),
@@ -69,7 +73,7 @@ fn fixture(t: &Tools) -> &'static Fixture {
     })
 }
 
-async fn setup() -> Option<(Tools, Caps, &'static Fixture)> {
+async fn setup() -> Option<(Tools, Caps, Arc<Fixture>)> {
     let none = PathBuf::from("/nonexistent");
     match tools::detect(None, &none).await {
         Ok(t) if t.has("libx264") => {
@@ -512,7 +516,10 @@ async fn thumbnails_and_hw_probe() {
 // ---------- segments and joins ----------
 
 struct JoinFixture {
+    _scratch: Scratch,
     dir: PathBuf,
+    /// The effect tests' two clips, made in `dir` by the first that needs them.
+    fx: OnceLock<FxFixture>,
     /// 12 s, 640x360 @ 30 fps, a keyframe every second: red, green, blue for 4 s each; tones
     /// 440, 880, 1760 Hz; stereo.
     colors: PathBuf,
@@ -520,13 +527,12 @@ struct JoinFixture {
     yellow: PathBuf,
 }
 
-fn join_fixture(t: &Tools) -> &'static JoinFixture {
-    static F: OnceLock<JoinFixture> = OnceLock::new();
-    F.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("snip-test-join-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = JoinFixture { colors: dir.join("colors.mp4"), yellow: dir.join("yellow.mkv"), dir };
+fn join_fixture(t: &Tools) -> Arc<JoinFixture> {
+    static F: Mutex<Weak<JoinFixture>> = Mutex::new(Weak::new());
+    shared(&F, || {
+        let own = scratch("join");
+        let dir = own.dir.clone();
+        let f = JoinFixture { _scratch: own, fx: OnceLock::new(), colors: dir.join("colors.mp4"), yellow: dir.join("yellow.mkv"), dir };
         let mut args: Vec<String> = Vec::new();
         for c in ["red", "green", "blue"] {
             args.extend(["-f", "lavfi", "-i"].map(String::from));
@@ -570,7 +576,7 @@ fn hue(p: [u8; 3]) -> usize {
     }
 }
 
-async fn join_setup() -> Option<(Tools, Caps, &'static JoinFixture)> {
+async fn join_setup() -> Option<(Tools, Caps, Arc<JoinFixture>)> {
     let (t, caps, _) = setup().await?;
     let f = join_fixture(&t);
     Some((t, caps, f))
@@ -925,6 +931,7 @@ async fn crossfade_is_refused_for_stream_copy_and_short_pieces() {
 
 // ---------- effects: speed, volume, transitions, picture effects ----------
 
+#[derive(Clone)]
 struct FxFixture {
     /// 4 s, 640x360 @ 30 fps: a test pattern with a 330 Hz tone.
     a: PathBuf,
@@ -932,15 +939,16 @@ struct FxFixture {
     b: PathBuf,
 }
 
-fn fx_fixture(t: &Tools, dir: &Path) -> &'static FxFixture {
-    static F: OnceLock<FxFixture> = OnceLock::new();
-    F.get_or_init(|| {
+fn fx_fixture(t: &Tools, j: &JoinFixture) -> FxFixture {
+    j.fx.get_or_init(|| {
+        let dir = &j.dir;
         let f = FxFixture { a: dir.join("fx-a.mp4"), b: dir.join("fx-b.mp4") };
         for (out, src, hz) in [(&f.a, "testsrc2=size=640x360:rate=30", 330), (&f.b, "rgbtestsrc=size=640x360:rate=30", 550)] {
             ff(&t.ffmpeg, &["-f", "lavfi", "-i", src, "-f", "lavfi", "-i", &format!("sine=frequency={hz}:sample_rate=48000"), "-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"], out);
         }
         f
     })
+    .clone()
 }
 
 fn shots_dir() -> PathBuf {
@@ -1000,9 +1008,9 @@ fn tr(style: TransitionStyle, seconds: f64, scope: Scope) -> Option<Transition> 
     Some(Transition { style, seconds, scope })
 }
 
-async fn fx_setup() -> Option<(Tools, Caps, &'static JoinFixture, &'static FxFixture)> {
+async fn fx_setup() -> Option<(Tools, Caps, Arc<JoinFixture>, FxFixture)> {
     let (t, caps, j) = join_setup().await?;
-    let fx = fx_fixture(&t, &j.dir);
+    let fx = fx_fixture(&t, &j);
     Some((t, caps, j, fx))
 }
 

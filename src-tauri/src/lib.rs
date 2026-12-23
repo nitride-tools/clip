@@ -1408,8 +1408,10 @@ fn migrate_settings(config_file: &Path) {
 
 #[cfg(test)]
 mod testutil {
-    use std::path::PathBuf;
+    use std::fs::File;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, Once, Weak};
 
     /// A fresh, empty directory under the system temp dir.
     pub fn temp_dir(name: &str) -> PathBuf {
@@ -1418,6 +1420,84 @@ mod testutil {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("temp dir");
         d
+    }
+
+    /// A temp dir that goes when it is dropped, also while a failed test unwinds. The lock file it
+    /// holds tells a later run that the folder is still in use.
+    pub struct Scratch {
+        pub dir: PathBuf,
+        lock: Option<File>,
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            self.lock = None;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    pub fn scratch(name: &str) -> Scratch {
+        static SWEEP: Once = Once::new();
+        SWEEP.call_once(|| sweep(&std::env::temp_dir()));
+        let dir = temp_dir(name);
+        let lock = File::create(dir.join(".lock")).expect("lock file");
+        lock.lock().expect("lock");
+        Scratch { dir, lock: Some(lock) }
+    }
+
+    /// Remove what runs that ended without tidying left behind: folders whose lock nobody holds,
+    /// and ones without a lock that nothing has touched for an hour.
+    pub fn sweep(root: &Path) {
+        let Ok(entries) = std::fs::read_dir(root) else { return };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !["nitride-clip-test-", "snip-test-"].iter().any(|p| name.starts_with(p)) {
+                continue;
+            }
+            let dead = match File::options().write(true).open(e.path().join(".lock")) {
+                Ok(f) => f.try_lock().is_ok(),
+                Err(_) => e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 3600)),
+            };
+            if dead {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
+    /// One value for the tests that are using it at the same time: made for the first, dropped
+    /// with the last.
+    pub fn shared<T>(slot: &Mutex<Weak<T>>, make: impl FnOnce() -> T) -> Arc<T> {
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.upgrade().unwrap_or_else(|| {
+            let made = Arc::new(make());
+            *slot = Arc::downgrade(&made);
+            made
+        })
+    }
+
+    #[test]
+    fn scratch_goes_with_a_failed_test_and_sweep_spares_the_living() {
+        let kept = scratch("sweep-live");
+        let dir = std::panic::catch_unwind(|| {
+            let s = scratch("sweep-panic");
+            std::fs::write(s.dir.join("big"), b"x").unwrap();
+            let d = s.dir.clone();
+            std::panic::resume_unwind(Box::new(d));
+        })
+        .unwrap_err();
+        assert!(!dir.downcast_ref::<PathBuf>().unwrap().exists());
+        let root = scratch("sweep-root");
+        let ended = root.dir.join("snip-test-e2e-1");
+        std::fs::create_dir_all(&ended).unwrap();
+        std::fs::write(ended.join(".lock"), b"").unwrap();
+        let other = root.dir.join("someone-else");
+        std::fs::create_dir_all(&other).unwrap();
+        let live = root.dir.join("snip-test-live");
+        std::fs::create_dir_all(&live).unwrap();
+        let held = File::create(live.join(".lock")).unwrap();
+        held.lock().unwrap();
+        sweep(&root.dir);
+        assert!(!ended.exists() && live.exists() && other.exists() && kept.dir.exists());
     }
 }
 
@@ -1438,6 +1518,7 @@ mod tests {
         std::fs::write(&new, "mine").unwrap();
         migrate_settings(&new);
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
