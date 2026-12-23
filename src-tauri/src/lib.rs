@@ -885,7 +885,7 @@ fn pump(app: &AppHandle) {
 /// Plan and snapshot a job, reserve its output names and queue it. Returns its id.
 async fn enqueue(app: AppHandle, state: &State<'_, AppState>, job: Job, options: ExportOptions, name: String, summary: String) -> Res<String> {
     let tools = ffmpeg_tools(state)?;
-    let caps = caps_ready(&state).await;
+    let caps = caps_ready(state).await;
     // Plan everything now so a bad option fails before any work starts.
     let ext = match &job {
         Job::One { probe, .. } => plan::build(probe, &options, &caps)?.ext,
