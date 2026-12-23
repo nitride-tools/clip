@@ -621,6 +621,18 @@ impl Codec {
     }
 }
 
+/// How much more or less than the codec's figure an encoder writes at its quality numbers
+/// (`level_crf`). Measured at Medium on 720p footage: bits per pixel x264 0.05, x265 0.027,
+/// h264_nvenc and hevc_nvenc 0.10. The footage itself varies far more, so this stays an estimate.
+fn encoder_weight(enc: &str) -> f64 {
+    match enc {
+        "libx265" => 0.7,
+        "h264_nvenc" => 1.45,
+        "hevc_nvenc" => 2.2,
+        _ => 1.0,
+    }
+}
+
 fn format_codec(f: Format) -> Option<Codec> {
     match f {
         Format::Mp4H264 => Some(Codec::H264),
@@ -2257,8 +2269,10 @@ fn build_inner(p: &Probe, o: &ExportOptions, caps: &Caps, join: Option<Join>) ->
             let level = [Level::High, Level::Medium, Level::Low][level_idx];
             let pick = steps.first().copied().unwrap_or((src_short, src_fps));
             let out = if custom.is_some() || pick.0 < src_short { size_at(pick.0) } else { disp };
-            let est_bps = (codec.quality_bpp(level) * est_scale * out.0 as f64 * out.1 as f64 * pick.1)
-                .min(v.bitrate.map(|b| b as f64 * 1.1).unwrap_or(f64::MAX));
+            // A constant quality can spend more than the source did, the GPU's in particular.
+            let weight = encoder_weight(&enc);
+            let est_bps = (codec.quality_bpp(level) * weight * est_scale * out.0 as f64 * out.1 as f64 * pick.1)
+                .min(v.bitrate.map(|b| b as f64 * 1.1 * weight.max(1.0)).unwrap_or(f64::MAX));
             plan.rate = match crf_args(&enc, crf) {
                 Some(a) => Rate::Fixed(a),
                 None => Rate::Bitrate(est_bps.max(MIN_VIDEO_BPS) as u64),
