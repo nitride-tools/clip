@@ -513,6 +513,8 @@ pub struct Caps {
     pub filters: BTreeSet<String>,
     /// Transitions of the `xfade` filter.
     pub xfade: BTreeSet<String>,
+    /// An ffmpeg older than 5.1: `-fps_mode` is spelled `-vsync` (which 8 no longer takes).
+    pub vsync: bool,
 }
 
 impl Caps {
@@ -929,6 +931,8 @@ pub struct Plan {
     audio: Vec<String>,
     muxer: Vec<String>,
     two_pass: TwoPass,
+    /// How this ffmpeg is told what to do with frame times (`Caps::vsync`).
+    fps_mode: &'static str,
     /// A join: the inputs in order (empty for a single selection).
     pieces: Vec<Piece>,
     /// Stream-copy join: one copy plan per piece (cut to temp files, then concatenated).
@@ -1055,7 +1059,15 @@ impl Plan {
             (!parts.is_empty()).then(|| parts.join(";"))
         };
         let video = |pass: Option<u8>| {
-            let mut v = self.video.clone();
+            let mut v = Vec::new();
+            // Both passes must see the same frames. Left alone, the first (no file) keeps the
+            // source's frame times while the second (MP4, ffmpeg 6) fills them to a constant rate,
+            // and the encoder stops with "Incomplete MB-tree stats file". Constant frame rates
+            // come from the `fps` filter and stay constant.
+            if pass.is_some() {
+                v.extend(s(&[self.fps_mode, "vfr"]));
+            }
+            v.extend(self.video.iter().cloned());
             match &self.rate {
                 Rate::Bitrate(b) => v.extend(bitrate_args(self.encoder.as_deref().unwrap_or(""), *b)),
                 Rate::Fixed(f) => v.extend(f.iter().cloned()),
@@ -1940,6 +1952,7 @@ fn build_inner(p: &Probe, o: &ExportOptions, caps: &Caps, join: Option<Join>) ->
         audio: vec![],
         muxer: vec![],
         two_pass: TwoPass::No,
+        fps_mode: if caps.vsync { "-vsync" } else { "-fps_mode" },
         pieces: join.as_ref().map_or_else(Vec::new, |j| j.pieces.to_vec()),
         cuts: vec![],
     };
@@ -2521,10 +2534,10 @@ mod tests {
         let a = argv(&plan);
         assert_eq!(a.len(), 2);
         let head = format!("{HEAD} -ss 10.000 -i in put.mkv -t 30.000 -filter_complex [0:v:0]fps=30,scale=-2:720[v]");
-        assert_eq!(a[0], format!("{head} -map [v] -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {vk}k -pass 1 -passlogfile snip-pass -an -f null -"));
+        assert_eq!(a[0], format!("{head} -map [v] -fps_mode vfr -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {vk}k -pass 1 -passlogfile snip-pass -an -f null -"));
         assert_eq!(
             a[1],
-            format!("{head} -map [v] -map 0:a:0 -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {vk}k -pass 2 -passlogfile snip-pass -c:a aac -b:a 128k -movflags +faststart out.x")
+            format!("{head} -map [v] -map 0:a:0 -fps_mode vfr -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {vk}k -pass 2 -passlogfile snip-pass -c:a aac -b:a 128k -movflags +faststart out.x")
         );
         // Retry at a lower bitrate changes only -b:v.
         let lower = plan.with_video_bps(1_000_000);

@@ -78,7 +78,7 @@ async fn setup() -> Option<(Tools, Caps, Arc<Fixture>)> {
     match tools::detect(None, &none).await {
         Ok(t) if t.has("libx264") => {
             let f = fixture(&t);
-            let caps = Caps { encoders: t.encoders.clone(), hw: vec![], filters: t.filters.clone(), xfade: t.xfade.clone() };
+            let caps = Caps { encoders: t.encoders.clone(), hw: vec![], filters: t.filters.clone(), xfade: t.xfade.clone(), vsync: !tools::has_fps_mode(&t.version) };
             Some((t, caps, f))
         }
         _ => {
@@ -188,6 +188,25 @@ async fn a_cut_off_file_is_told_from_a_whole_one() {
     assert_eq!(probe::probe(&t.ffprobe, &f.offset).await.map(|p| p.start_time > 1.0), Ok(true));
     let p = probe::probe(&t.ffprobe, &f.offset).await.unwrap();
     assert_eq!(probe::incomplete(&t.ffprobe, &f.offset, &p).await, None, "a start time is not a gap");
+}
+
+/// Phone and screen recordings: two-pass failed on them when the passes counted frames differently.
+#[tokio::test]
+async fn two_pass_takes_a_variable_frame_rate_source() {
+    let Some((t, caps, f)) = setup().await else { return };
+    let vfr = f.dir.join("vfr.mkv");
+    let mode = if caps.vsync { "-vsync" } else { "-fps_mode" };
+    ff(&t.ffmpeg, &["-i", f.clip.to_str().unwrap(), "-t", "5", "-vf", "select='if(lt(t,2),1,not(mod(n,4)))'", mode, "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"], &vfr);
+    for format in [Format::Mp4H264, Format::Mp4H265, Format::WebmVp9] {
+        if crate::plan::format_unavailable(format, &caps).is_some() {
+            continue;
+        }
+        let o = opts(1.0, 4.0, Goal::Size { mb: 0.6 }, format);
+        assert!(o.passes == 2, "{format:?}: the test is about two passes");
+        let (out, p, _) = export(&t, &caps, &vfr, o, &format!("vfr-{format:?}")).await.unwrap_or_else(|e| panic!("{format:?}: {e:?}"));
+        assert!(out.size <= 600_000, "{format:?} {}", out.size);
+        assert!((p.duration - 3.0).abs() < 0.15, "{format:?} {}", p.duration);
+    }
 }
 
 #[tokio::test]

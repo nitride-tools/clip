@@ -284,7 +284,7 @@ fn no_status(error: Option<String>) -> ToolsStatus {
 
 /// Make `t` and `hw` what exports are planned with. `pending`: the GPU encoders are not tested yet.
 fn apply_tools(state: &AppState, t: Tools, hw: Vec<String>, pending: bool) -> ToolsStatus {
-    let caps = Caps { encoders: t.encoders.clone(), hw: hw.clone(), filters: t.filters.clone(), xfade: t.xfade.clone() };
+    let caps = Caps { encoders: t.encoders.clone(), hw: hw.clone(), filters: t.filters.clone(), xfade: t.xfade.clone(), vsync: !tools::has_fps_mode(&t.version) };
     let status = ToolsStatus {
         ok: true,
         unavailable_transitions: plan::unavailable_transitions(&caps),

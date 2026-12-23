@@ -36,6 +36,16 @@ impl Tools {
     }
 }
 
+/// `-fps_mode` came in 5.1. A git build ("N-1234") or an unreadable version is taken to be newer.
+pub fn has_fps_mode(version: &str) -> bool {
+    let mut parts = version.split(['.', '-']).map(|p| p.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (5, 1),
+        (Some(Ok(major)), _) => major >= 6,
+        _ => true,
+    }
+}
+
 pub fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
@@ -188,6 +198,16 @@ pub async fn working_hw_encoders(tools: &Tools) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_rate_option_by_version() {
+        for v in ["9.0-full_build-www.gyan.dev", "6.1.1-3ubuntu5", "5.1", "N-125875-g5d4d3bdc61", "unknown", "7"] {
+            assert!(has_fps_mode(v), "{v}");
+        }
+        for v in ["5.0", "4.4.2-0ubuntu0.22.04.1"] {
+            assert!(!has_fps_mode(v), "{v}");
+        }
+    }
 
     #[test]
     fn version_strings() {
