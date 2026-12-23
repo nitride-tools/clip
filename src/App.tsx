@@ -386,6 +386,16 @@ export default function App() {
   );
   const files = clipFiles({
     mediaRef, durationRef, segMemory, segsRef, reelRef, hist, player, resume, setSelection, commitReel, editReel, openFile,
+    closeFile: () => {
+      mediaRef.current = null;
+      durationRef.current = 0;
+      setOpened(null);
+      setProbe(null);
+      setFrames([]);
+      setDuration(0);
+      setSegs(full(0));
+      setStatus({ kind: "idle" });
+    },
     changed: () => {
       setSegRev((n) => n + 1);
       setHistRev((n) => n + 1);
@@ -885,6 +895,7 @@ export default function App() {
             onAddToReel={(clips) => void files.addToReel(clips)}
             onRename={files.rename}
             onMove={files.move}
+            onTrash={files.trash}
             onOpen={(e) => void openFile(e.path)}
             onCollapse={() => toggleList(false)}
           />

@@ -71,6 +71,7 @@ export function ClipList({
   onAddToReel,
   onRename,
   onMove,
+  onTrash,
   onOpen,
   onCollapse,
 }: {
@@ -102,6 +103,7 @@ export function ClipList({
   onRename: (path: string, name: string) => Promise<string>;
   /** Moves on disk and makes everything that refers to the clips follow. */
   onMove: (paths: string[], dir: string) => Promise<MoveReport>;
+  onTrash: (path: string) => Promise<void>;
   onOpen: (e: ClipEntry) => void;
   onCollapse: () => void;
 }) {
@@ -386,7 +388,7 @@ export function ClipList({
     const gone: string[] = [];
     for (const c of clips) {
       try {
-        await api.trashFile(c.path);
+        await onTrash(c.path);
         gone.push(c.path);
       } catch (err) {
         fail(err);

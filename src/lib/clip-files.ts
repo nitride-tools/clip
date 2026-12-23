@@ -24,6 +24,8 @@ export interface ClipState {
   commitReel: (r: R.Reel) => void;
   editReel: (r: R.Reel, label: string) => void;
   openFile: (path: string) => Promise<void>;
+  /** Back to no video open. */
+  closeFile: () => void;
   /** The segments and history were replaced: draw them again. */
   changed: () => void;
 }
@@ -74,6 +76,23 @@ export function clipFiles(c: ClipState) {
 
   const move = (paths: string[], dir: string): Promise<MoveReport> => around(paths, () => api.moveFiles(paths, dir), (r) => new Map(r.moved.map((m) => [m.from, m.to])));
 
+  /** To the trash. The open video lets go first (its preview may be an ffmpeg reading the file) and comes back if that fails. */
+  const trash = async (path: string): Promise<void> => {
+    const open = c.mediaRef.current;
+    const hit = open?.path === path ? open : null;
+    if (hit) {
+      c.player.current?.release();
+      await later(50);
+    }
+    try {
+      await api.trashFile(path);
+    } catch (e) {
+      if (hit) void c.openFile(path);
+      throw e;
+    }
+    if (hit) c.closeFile();
+  };
+
   /** Each clip as a whole video at the end of the reel, in the order given; clips in it already are skipped. */
   const addToReel = async (clips: ClipEntry[]) => {
     const fresh = clips.filter((e) => R.indexOf(c.reelRef.current, e.path) < 0);
@@ -95,5 +114,5 @@ export function clipFiles(c: ClipState) {
     if (items.length > 0) toast(`Reel: ${next.list.length} ${next.list.length === 1 ? "video" : "videos"}`, { duration: 1500 });
   };
 
-  return { rename, move, addToReel };
+  return { rename, move, trash, addToReel };
 }

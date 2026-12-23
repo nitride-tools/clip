@@ -47,7 +47,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     if to.exists() && !old.eq_ignore_ascii_case(name) {
         return Err(format!("{name} already exists"));
     }
-    std::fs::rename(path, &to).map_err(|e| format!("Could not rename: {e}"))?;
+    when_free(|| std::fs::rename(path, &to)).map_err(|e| format!("Could not rename: {e}"))?;
     Ok(to)
 }
 
@@ -89,8 +89,23 @@ fn copy_then_delete(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::remove_file(from)
 }
 
+/// Windows refuses to rename a file another process has open. The preview's ffmpeg takes a moment
+/// to exit after the player lets go, so such a refusal is tried again for a few seconds.
+pub fn when_free<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const SHARING_VIOLATION: i32 = 32;
+    let start = std::time::Instant::now();
+    loop {
+        match op() {
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(SHARING_VIOLATION) && start.elapsed() < std::time::Duration::from_secs(3) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
 fn move_one(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
+    match when_free(|| std::fs::rename(from, to)) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_then_delete(from, to),
         r => r,
     }
@@ -174,6 +189,23 @@ mod tests {
         let same = move_into(&[dst.join("a.mp4")], &dst).unwrap();
         assert_eq!(same, MoveReport::default());
         assert!(move_into(&paths, &d.join("nope")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_let_go_a_moment_later_is_still_renamed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp_dir("busy");
+        std::fs::write(d.join("a.mp4"), b"a").unwrap();
+        // Shared for reading only, as ffmpeg opens its input.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("a.mp4")).unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(held);
+        });
+        assert_eq!(rename(&d.join("a.mp4"), "b.mp4").unwrap(), d.join("b.mp4"));
+        other.join().unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -1199,8 +1199,37 @@ fn open_path(path: String) -> Res<()> {
 }
 
 #[tauri::command]
-fn trash_file(path: String) -> Res<()> {
-    trash::delete(&path).map_err(|e| AppError::Message(format!("Could not move to trash: {e}")))
+async fn trash_file(state: State<'_, AppState>, path: String) -> Res<()> {
+    stop_strip(&state);
+    off_main(move || {
+        // The recycle bin reports a held file in its own way, so ask for the file itself first.
+        let free = files::when_free(|| exclusive(Path::new(&path)));
+        free.and_then(|()| trash::delete(&path).map_err(std::io::Error::other)).map_err(|e| format!("Could not move to trash: {e}"))
+    })
+    .await
+}
+
+/// Whether `path` could be deleted now: nothing holds it without sharing that (ffmpeg does; the
+/// player's server does not). Always true off Windows, where an open file can go.
+fn exclusive(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        std::fs::OpenOptions::new().access_mode(DELETE).open(path)?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+/// Filmstrip frames still to be made would open the file again while it is being renamed or moved.
+fn stop_strip(state: &AppState) {
+    state.strip_gen.fetch_add(1, Ordering::SeqCst);
+}
+
+/// File work that can wait for another process to let go stays off the main thread.
+async fn off_main<T: Send + 'static>(op: impl FnOnce() -> Result<T, String> + Send + 'static) -> Res<T> {
+    tokio::task::spawn_blocking(op).await.map_err(|e| e.to_string())?.map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -1212,15 +1241,17 @@ fn ensure_dir(path: String) -> Res<()> {
 
 /// Rename a clip within its folder; returns the new path.
 #[tauri::command]
-fn rename_file(path: String, name: String) -> Res<String> {
-    Ok(path_string(&files::rename(Path::new(&path), &name)?))
+async fn rename_file(state: State<'_, AppState>, path: String, name: String) -> Res<String> {
+    stop_strip(&state);
+    off_main(move || files::rename(Path::new(&path), &name).map(|p| path_string(&p))).await
 }
 
 /// Move clips into a folder without overwriting; the report says what moved and what stayed.
 #[tauri::command]
-fn move_files(paths: Vec<String>, dir: String) -> Res<files::MoveReport> {
+async fn move_files(state: State<'_, AppState>, paths: Vec<String>, dir: String) -> Res<files::MoveReport> {
+    stop_strip(&state);
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    Ok(files::move_into(&paths, Path::new(&dir))?)
+    off_main(move || files::move_into(&paths, Path::new(&dir))).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
