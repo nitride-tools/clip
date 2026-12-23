@@ -421,11 +421,11 @@ export function ExportBar({
   useEffect(() => setReelSlot(document.getElementById("reel-slot")), [reel.list.length]);
 
   return (
-    <div className="@container flex shrink-0 flex-col gap-2 border-t border-line px-3 py-2">
+    <div className="@container flex shrink-0 flex-col gap-2 border-t border-line px-3 py-2 [@media(max-height:560px)]:gap-1 [@media(max-height:560px)]:py-1.5">
       {reel.list.length > 0 &&
         (reelSlot
           ? createPortal(
-              <div className="border-t border-line px-3 py-2">
+              <div className="border-t border-line px-3 py-2 [@media(max-height:560px)]:py-1">
               <ReelStrip
                 reel={reel}
                 missing={missing}
@@ -765,11 +765,11 @@ function ResultRow({ result, sendOpen, onSendOpen, onDismiss }: { result: Result
   const o = outcomes[0];
   const name = fileName(o.output);
   return (
-    <div className="flex h-12 min-w-0 items-center gap-3 rounded-md border border-line bg-raised px-2">
-      <div className="h-9 w-16 shrink-0 overflow-hidden rounded-sm bg-active">
+    <div className="flex h-12 min-w-0 items-center gap-3 rounded-md border border-line bg-raised px-2 [@media(max-height:560px)]:h-9">
+      <div className="h-9 w-16 shrink-0 overflow-hidden rounded-sm bg-active [@media(max-height:560px)]:hidden">
         {result.entry?.thumb && <img src={fileUrl(result.entry.thumb)} alt="" className="size-full object-cover" />}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col [@media(max-height:560px)]:flex-row [@media(max-height:560px)]:items-center [@media(max-height:560px)]:gap-2">
         <span className="flex items-center gap-1 truncate text-sm text-fg" title={o.output}>
           <CircleCheck className="size-3.5 shrink-0 text-success" />
           <span className="truncate">{name}</span>

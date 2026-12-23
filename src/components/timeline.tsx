@@ -170,7 +170,7 @@ export function Timeline({
       </div>
       <div
         ref={track}
-        className={cn("relative h-12 touch-none", duration > 0 ? "cursor-pointer" : "pointer-events-none opacity-50")}
+        className={cn("relative h-12 touch-none [@media(max-height:560px)]:h-8", duration > 0 ? "cursor-pointer" : "pointer-events-none opacity-50")}
         onPointerDown={down("seek")}
         onPointerMove={onMove}
         onPointerUp={up}

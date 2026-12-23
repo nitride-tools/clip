@@ -916,6 +916,8 @@ export default function App() {
           />
           <div className="flex min-w-0 flex-1 flex-col">
             <PageHeader
+              // The clip's name is kept whole before the facts about it are.
+              className="[&>h1]:max-w-[60%] [&>h1]:shrink-0"
               title={
                 <span className="flex items-center gap-2">
                   {!listVisible && (
