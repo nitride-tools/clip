@@ -155,15 +155,24 @@ export default function App() {
     localStorage.setItem(FRAME_KEY, frameShown ? "hidden" : "shown");
   };
 
-  const recheck = useCallback(async () => {
+  // `fresh` asks ffmpeg everything again; the launch may answer from the last check.
+  const check = useCallback(async (fresh: boolean) => {
     setChecking(true);
     try {
-      setTools(await api.toolsStatus());
+      setTools(await api.toolsStatus(fresh));
     } catch (e) {
       setTools({ ok: false, error: errorText(e), version: null, ffmpeg: null, source: null, hardware: [], formats: [], canDownload: false, downloadSource: null });
     } finally {
       setChecking(false);
     }
+  }, []);
+  const recheck = useCallback(() => check(true), [check]);
+  // The background half of a check: the GPU test, or a remembered answer that no longer holds.
+  useEffect(() => {
+    const un = listen<ToolsStatus>("tools-status", ({ payload }) => setTools(payload));
+    return () => {
+      void un.then((f) => f());
+    };
   }, []);
 
   // ---------- clip list ----------
@@ -293,9 +302,9 @@ export default function App() {
             if (u.available) toast(`Nitride Clip ${u.latest} is available`, { duration: Number.POSITIVE_INFINITY, closeButton: true, action: { label: "Release page", onClick: () => void openUrl(u.url).catch((e) => toast.error(errorText(e))) } });
           })
           .catch(() => {});
-      await recheck();
+      await check(false);
     })().catch((e) => toast.error(errorText(e)));
-  }, [loadList, recheck]);
+  }, [loadList, check]);
 
   // Thumbnails and durations need ffmpeg: list again once it is found.
   const dirRef = useRef(dir);

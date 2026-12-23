@@ -153,6 +153,8 @@ export interface ToolsStatus {
   ffmpeg: string | null;
   source: "custom" | "managed" | "system" | null;
   hardware: string[];
+  /** The GPU encoders are still being tested; a `tools-status` event follows. */
+  hardwarePending?: boolean;
   formats: { format: Format; unavailable: string | null }[];
   /** TransitionStyle names this ffmpeg build cannot make. */
   unavailableTransitions?: string[];
@@ -368,7 +370,7 @@ export const api = {
   saveSettings: (settings: Settings) => invoke<AppInfo>("save_settings", { settings }),
   takePendingOpen: () => invoke<string[]>("take_pending_open"),
   checkUpdate: () => invoke<UpdateStatus>("check_update"),
-  toolsStatus: () => invoke<ToolsStatus>("tools_status"),
+  toolsStatus: (fresh: boolean) => invoke<ToolsStatus>("tools_status", { fresh }),
   installFfmpeg: () => invoke<void>("install_ffmpeg"),
   cancelInstall: () => invoke<void>("cancel_install"),
   listFolder: (dir: string, sort: ClipSort, fresh: boolean) => invoke<Listing>("list_folder", { dir, sort, fresh }),

@@ -47,11 +47,11 @@ export function mixedAnyway(mode: "mix" | "separate", ticked: number, format: Fo
 }
 
 /** The Export button. */
-export function exportWhy(o: { media: boolean; ready: boolean; planning: boolean; error: string | null }): string | null {
+export function exportWhy(o: { media: boolean; ready: boolean; planning: boolean; error: string | null; gpuCheck?: boolean }): string | null {
   if (!o.media) return NO_VIDEO;
   if (!o.ready) return "ffmpeg isn't ready";
   if (o.error) return o.error;
-  return o.planning ? "Still working out the plan" : null;
+  return o.planning ? (o.gpuCheck ? "Checking the GPU" : "Still working out the plan") : null;
 }
 
 /** The video encoder and what only it has (speed, passes, rotate, flip, crop): none for stream copy, audio formats and GIF. */

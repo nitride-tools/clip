@@ -16,6 +16,7 @@ mod settings;
 // `migrate_dir` and its helpers are unused.
 #[allow(dead_code)]
 mod suite;
+mod toolcache;
 mod tools;
 mod update;
 #[cfg(test)]
@@ -27,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Wry};
 use tokio::sync::{watch, Semaphore};
 
 use library::{Cache, ClipMeta, FileStamp};
@@ -78,8 +79,13 @@ struct AppState {
     cache: Cache,
     tools: Mutex<Option<Tools>>,
     caps: Mutex<Caps>,
-    /// Held while ffmpeg is being checked (`tools_status`).
+    /// Held while ffmpeg is being checked (`check_tools`).
     detecting: tokio::sync::Mutex<()>,
+    /// False only while the GPU encoders are still being tested for the first time.
+    hw_ready: watch::Sender<bool>,
+    /// Bumped by every check; a background one that has been overtaken changes nothing.
+    detect_gen: AtomicU64,
+    app: AppHandle<Wry>,
     probes: Mutex<HashMap<PathBuf, (FileStamp, Probe)>>,
     pending_open: Mutex<Vec<String>>,
     /// When a file was last opened; background thumbnail work waits until playback has started.
@@ -109,7 +115,12 @@ async fn tools_ready(state: &AppState) -> Res<Tools> {
         return Ok(t);
     }
     let custom = lock(&state.settings).ffmpeg_path.clone();
-    let t = tools::detect(custom.as_deref().map(Path::new), &tools::managed_dir(&state.data_dir)).await?;
+    let managed = tools::managed_dir(&state.data_dir);
+    // A remembered check spares a file opened at launch the questions to ffmpeg.
+    if let Some(c) = remembered(state, custom.as_deref(), &managed).1 {
+        return Ok(lock(&state.tools).get_or_insert(c.tools).clone());
+    }
+    let t = tools::detect(custom.as_deref().map(Path::new), &managed).await?;
     lock(&state.tools).get_or_insert(t.clone());
     Ok(t)
 }
@@ -224,14 +235,14 @@ fn suite_get(id: String) -> Result<(), String> {
 
 // ---------- ffmpeg ----------
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct FormatInfo {
     format: plan::Format,
     unavailable: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ToolsStatus {
     ok: bool,
@@ -240,6 +251,8 @@ struct ToolsStatus {
     ffmpeg: Option<String>,
     source: Option<tools::Source>,
     hardware: Vec<String>,
+    /// The GPU encoders are still being tested; a `tools-status` event follows.
+    hardware_pending: bool,
     formats: Vec<FormatInfo>,
     /// A download exists for this platform.
     can_download: bool,
@@ -250,54 +263,153 @@ struct ToolsStatus {
     unavailable_effects: Vec<String>,
 }
 
-#[tauri::command]
-async fn tools_status(state: State<'_, AppState>) -> Res<ToolsStatus> {
-    let _detecting = state.detecting.lock().await;
-    let custom = lock(&state.settings).ffmpeg_path.clone();
-    let managed = tools::managed_dir(&state.data_dir);
+fn no_status(error: Option<String>) -> ToolsStatus {
     let row = fetch::current_row();
-    let mut status = ToolsStatus {
+    ToolsStatus {
         ok: false,
-        error: None,
+        error,
         version: None,
         ffmpeg: None,
         source: None,
         hardware: vec![],
+        hardware_pending: false,
         formats: vec![],
         can_download: row.is_some(),
         download_source: row.map(|r| r.source),
         unavailable_transitions: vec![],
         unavailable_effects: vec![],
-    };
-    match tools::detect(custom.as_deref().map(Path::new), &managed).await {
-        Ok(t) => {
-            let hw = tools::working_hw_encoders(&t).await;
-            let caps = Caps { encoders: t.encoders.clone(), hw: hw.clone(), filters: t.filters.clone(), xfade: t.xfade.clone() };
-            status.unavailable_transitions = plan::unavailable_transitions(&caps);
-            status.unavailable_effects = plan::unavailable_effects(&caps);
-            status.formats = plan::ALL_FORMATS.iter().map(|f| FormatInfo { format: *f, unavailable: plan::format_unavailable(*f, &caps) }).collect();
-            status.ok = true;
-            status.version = Some(t.version.clone());
-            status.ffmpeg = Some(path_string(&t.ffmpeg));
-            status.source = Some(t.source);
-            status.hardware = hw;
-            *lock(&state.caps) = caps;
-            *lock(&state.tools) = Some(t);
-        }
-        Err(e) => {
-            status.error = Some(e);
-            *lock(&state.tools) = None;
-        }
     }
-    Ok(status)
 }
 
-/// What ffmpeg can do, once it has been checked. A file opened at launch is planned before the
-/// check (GPU test encodes) is through, and must not be told its encoders are missing.
-async fn caps_ready(state: &State<'_, AppState>) -> Caps {
+/// Make `t` and `hw` what exports are planned with. `pending`: the GPU encoders are not tested yet.
+fn apply_tools(state: &AppState, t: Tools, hw: Vec<String>, pending: bool) -> ToolsStatus {
+    let caps = Caps { encoders: t.encoders.clone(), hw: hw.clone(), filters: t.filters.clone(), xfade: t.xfade.clone() };
+    let status = ToolsStatus {
+        ok: true,
+        unavailable_transitions: plan::unavailable_transitions(&caps),
+        unavailable_effects: plan::unavailable_effects(&caps),
+        formats: plan::ALL_FORMATS.iter().map(|f| FormatInfo { format: *f, unavailable: plan::format_unavailable(*f, &caps) }).collect(),
+        version: Some(t.version.clone()),
+        ffmpeg: Some(path_string(&t.ffmpeg)),
+        source: Some(t.source),
+        hardware: hw,
+        hardware_pending: pending,
+        ..no_status(None)
+    };
+    *lock(&state.caps) = caps;
+    *lock(&state.tools) = Some(t);
+    state.hw_ready.send_replace(!pending);
+    status
+}
+
+/// The cache key of the ffmpeg that would be used, and what is remembered about it.
+fn remembered(state: &AppState, custom: Option<&str>, managed: &Path) -> (Option<toolcache::Key>, Option<toolcache::Cached>) {
+    let path = std::env::var_os("PATH");
+    let found = tools::locate(custom.map(Path::new), managed, path.as_deref());
+    let key = found.and_then(|(a, b, _)| toolcache::key(&a, &b, &toolcache::driver_files()));
+    let cached = key.as_ref().and_then(|k| toolcache::load(&state.data_dir.join(CAPS_FILE), k, env!("CARGO_PKG_VERSION")));
+    (key, cached)
+}
+
+const CAPS_FILE: &str = "ffmpeg-check.json";
+/// The check behind a remembered answer waits, so it does not compete with the file being opened.
+const RECHECK_AFTER: Duration = Duration::from_secs(5);
+
+/// Check ffmpeg. A remembered answer is used at once and checked again in the background; with
+/// none, everything but the GPU test is answered now and the test follows. `fresh` asks for the
+/// whole check now.
+async fn check_tools(state: &AppState, fresh: bool) -> ToolsStatus {
+    let _detecting = state.detecting.lock().await;
+    let generation = state.detect_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let custom = lock(&state.settings).ffmpeg_path.clone();
+    let managed = tools::managed_dir(&state.data_dir);
+    let (key, cached) = remembered(state, custom.as_deref(), &managed);
+    if let Some(c) = cached.filter(|_| !fresh) {
+        let status = apply_tools(state, c.tools, c.hw, false);
+        let app = state.app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(RECHECK_AFTER).await;
+            finish_check(&app, generation, key, custom, None).await;
+        });
+        return status;
+    }
+    match tools::detect(custom.as_deref().map(Path::new), &managed).await {
+        Ok(t) if fresh => {
+            let hw = tools::working_hw_encoders(&t).await;
+            if let Some(k) = key {
+                toolcache::save(&state.data_dir.join(CAPS_FILE), k, env!("CARGO_PKG_VERSION"), &t, &hw);
+            }
+            apply_tools(state, t, hw, false)
+        }
+        Ok(t) => {
+            let status = apply_tools(state, t.clone(), vec![], true);
+            let app = state.app.clone();
+            tauri::async_runtime::spawn(async move { finish_check(&app, generation, key, custom, Some(t)).await });
+            status
+        }
+        Err(e) => {
+            *lock(&state.tools) = None;
+            *lock(&state.caps) = Caps::default();
+            state.hw_ready.send_replace(true);
+            no_status(Some(e))
+        }
+    }
+}
+
+/// The background half of `check_tools`: `known` is what was just detected, or `None` to ask ffmpeg
+/// again. The result is saved and, if it differs from what is in use, sent to the window.
+async fn finish_check(app: &AppHandle<Wry>, generation: u64, key: Option<toolcache::Key>, custom: Option<String>, known: Option<Tools>) {
+    let state = app.state::<AppState>();
+    let first = known.is_some();
+    let found = match known {
+        Some(t) => Ok(t),
+        None => tools::detect(custom.as_deref().map(Path::new), &tools::managed_dir(&state.data_dir)).await,
+    };
+    let hw = match &found {
+        Ok(t) => tools::working_hw_encoders(t).await,
+        Err(_) => vec![],
+    };
+    let _detecting = state.detecting.lock().await;
+    if state.detect_gen.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    let file = state.data_dir.join(CAPS_FILE);
+    let status = match found {
+        Ok(t) => {
+            if let Some(k) = key {
+                toolcache::save(&file, k, env!("CARGO_PKG_VERSION"), &t, &hw);
+            }
+            let same = !first && lock(&state.tools).as_ref() == Some(&t) && lock(&state.caps).hw == hw;
+            if same {
+                return;
+            }
+            apply_tools(&state, t, hw, false)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            *lock(&state.tools) = None;
+            *lock(&state.caps) = Caps::default();
+            state.hw_ready.send_replace(true);
+            no_status(Some(e))
+        }
+    };
+    let _ = app.emit("tools-status", status);
+}
+
+#[tauri::command]
+async fn tools_status(state: State<'_, AppState>, fresh: bool) -> Res<ToolsStatus> {
+    Ok(check_tools(&state, fresh).await)
+}
+
+/// What ffmpeg can do, once it has been checked: a file opened at launch is planned before that,
+/// and must not be told its encoders are missing. `gpu`: wait for the GPU test too.
+async fn caps_ready(state: &AppState, gpu: bool) -> Caps {
     drop(state.detecting.lock().await);
     if lock(&state.caps).encoders.is_empty() {
-        let _ = tools_status(state.clone()).await;
+        check_tools(state, false).await;
+    }
+    if gpu {
+        let _ = state.hw_ready.subscribe().wait_for(|r| *r).await;
     }
     lock(&state.caps).clone()
 }
@@ -718,7 +830,7 @@ fn preview_of(r: Result<plan::Plan, String>, input: &Path) -> PlanPreview {
 #[tauri::command]
 async fn plan_export(state: State<'_, AppState>, path: String, options: ExportOptions) -> Res<PlanPreview> {
     let probe = probe_for(&state, Path::new(&path)).await?;
-    let caps = caps_ready(&state).await;
+    let caps = caps_ready(&state, plan::wants_gpu(&options)).await;
     let input = Path::new(&path);
     Ok(preview_of(plan_measured(&state, &probe, input, &options, &caps).await, input))
 }
@@ -738,7 +850,7 @@ struct Span {
 #[tauri::command]
 async fn plan_segments(state: State<'_, AppState>, path: String, ranges: Vec<Span>, options: ExportOptions) -> Res<Vec<PlanPreview>> {
     let probe = probe_for(&state, Path::new(&path)).await?;
-    let caps = caps_ready(&state).await;
+    let caps = caps_ready(&state, plan::wants_gpu(&options)).await;
     let input = Path::new(&path);
     let mut out = Vec::with_capacity(ranges.len());
     for r in &ranges {
@@ -751,7 +863,7 @@ async fn plan_segments(state: State<'_, AppState>, path: String, ranges: Vec<Spa
 /// What exporting each of `paths` whole would do: one preview per file (an unreadable file gets its error).
 #[tauri::command]
 async fn plan_files(state: State<'_, AppState>, paths: Vec<String>, options: ExportOptions) -> Res<Vec<PlanPreview>> {
-    let caps = caps_ready(&state).await;
+    let caps = caps_ready(&state, plan::wants_gpu(&options)).await;
     let mut out = Vec::with_capacity(paths.len());
     for path in &paths {
         out.push(match probe_for(&state, Path::new(path)).await {
@@ -775,7 +887,7 @@ async fn probes_for(state: &AppState, pieces: &[plan::Piece]) -> Res<Vec<Probe>>
 #[tauri::command]
 async fn plan_join(state: State<'_, AppState>, pieces: Vec<plan::Piece>, options: ExportOptions) -> Res<PlanPreview> {
     let probes = probes_for(&state, &pieces).await?;
-    let caps = caps_ready(&state).await;
+    let caps = caps_ready(&state, plan::wants_gpu(&options)).await;
     let refs: Vec<&Probe> = probes.iter().collect();
     let input = pieces.first().map(|p| p.input.clone()).unwrap_or_default();
     let mut plan = plan::build_join(&pieces, &refs, &options, &caps);
@@ -885,7 +997,7 @@ fn pump(app: &AppHandle) {
 /// Plan and snapshot a job, reserve its output names and queue it. Returns its id.
 async fn enqueue(app: AppHandle, state: &State<'_, AppState>, job: Job, options: ExportOptions, name: String, summary: String) -> Res<String> {
     let tools = ffmpeg_tools(state)?;
-    let caps = caps_ready(state).await;
+    let caps = caps_ready(state, plan::wants_gpu(&options)).await;
     // Plan everything now so a bad option fails before any work starts.
     let ext = match &job {
         Job::One { probe, .. } => plan::build(probe, &options, &caps)?.ext,
@@ -1320,6 +1432,9 @@ pub fn run() {
                 tools: Mutex::new(None),
                 caps: Mutex::new(Caps::default()),
                 detecting: tokio::sync::Mutex::new(()),
+                hw_ready: watch::Sender::new(false),
+                detect_gen: AtomicU64::new(0),
+                app: app.handle().clone(),
                 probes: Mutex::new(HashMap::new()),
                 pending_open: Mutex::new(initial.iter().map(|p| path_string(p)).collect()),
                 last_open: Mutex::new(None),

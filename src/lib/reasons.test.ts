@@ -48,6 +48,8 @@ test("the export button", () => {
   assert.equal(exportWhy({ ...ok, media: false }), "No video open");
   assert.equal(exportWhy({ ...ok, error: "Too short" }), "Too short");
   assert.equal(exportWhy({ ...ok, planning: true }), "Still working out the plan");
+  assert.equal(exportWhy({ ...ok, planning: true, gpuCheck: true }), "Checking the GPU");
+  assert.equal(exportWhy({ ...ok, gpuCheck: true }), null);
 });
 
 test("video-only and audio-only dialog controls", async () => {

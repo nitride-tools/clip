@@ -168,7 +168,7 @@ export function SettingsPage({
 
           <Section title="Encoding">
             <Card>
-              <SettingRow title="GPU encoding" description={hw.length ? hw.join(", ") : "None detected"}>
+              <SettingRow title="GPU encoding" description={hw.length ? hw.join(", ") : tools?.hardwarePending ? "Checking" : "None detected"}>
                 <Switch checked={s.gpu && hw.length > 0} disabled={hw.length === 0} onCheckedChange={(v) => void save({ gpu: v })} />
               </SettingRow>
             </Card>

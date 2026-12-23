@@ -631,6 +631,18 @@ fn format_codec(f: Format) -> Option<Codec> {
     }
 }
 
+/// Whether planning `o` depends on which GPU encoders work; everything else can go ahead while
+/// they are still being tested.
+pub fn wants_gpu(o: &ExportOptions) -> bool {
+    let has_gpu_codec = format_codec(o.format).is_some_and(|c| !c.hardware().is_empty());
+    let asked = match o.encoder.as_str() {
+        "cpu" => false,
+        "" | "auto" => o.gpu,
+        _ => true,
+    };
+    has_gpu_codec && asked && o.goal != Goal::Copy
+}
+
 /// All hardware encoder names worth a test encode.
 pub fn hardware_candidates() -> Vec<&'static str> {
     [Codec::H264, Codec::H265].iter().flat_map(|c| c.hardware().iter().copied()).collect()
@@ -2630,6 +2642,25 @@ mod tests {
         assert!(build(&p, &opts(3.0, 3.01, Goal::Copy, Format::Mp4H264), &caps()).is_err());
         assert!(build(&p, &opts(11.0, 12.0, Goal::Copy, Format::Mp4H264), &caps()).is_err());
         assert!(build(&p, &opts(0.0, 5.0, Goal::Size { mb: 0.0 }, Format::Mp4H264), &caps()).is_err());
+    }
+
+    #[test]
+    fn only_gpu_exports_wait_for_the_gpu_test() {
+        let o = |format, goal| ExportOptions { gpu: true, ..opts(0.0, 5.0, goal, format) };
+        let size = Goal::Size { mb: 10.0 };
+        assert!(wants_gpu(&o(Format::Mp4H264, size)) && wants_gpu(&o(Format::Mp4H265, size)));
+        for f in [Format::Mp4Av1, Format::WebmVp9, Format::Gif, Format::Mp3, Format::M4a] {
+            assert!(!wants_gpu(&o(f, size)), "{f:?}");
+        }
+        assert!(!wants_gpu(&o(Format::Mp4H264, Goal::Copy)));
+        let mut cpu = o(Format::Mp4H264, size);
+        cpu.encoder = "cpu".into();
+        assert!(!wants_gpu(&cpu));
+        cpu.encoder = "auto".into();
+        cpu.gpu = false;
+        assert!(!wants_gpu(&cpu));
+        cpu.encoder = "h264_nvenc".into();
+        assert!(wants_gpu(&cpu), "an encoder asked for by name");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Locating `ffmpeg`/`ffprobe`, reading their version, encoders, and which hardware encoders work.
 //! Order: custom path from settings -> app-managed copy -> PATH (+ common install dirs).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::proc::command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Custom,
@@ -18,7 +18,7 @@ pub enum Source {
 }
 
 /// Resolved tool locations plus what the ffmpeg build can do.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tools {
     pub ffmpeg: PathBuf,
@@ -149,12 +149,18 @@ pub async fn detect(custom: Option<&Path>, managed: &Path) -> Result<Tools, Stri
         None => "ffmpeg was not found on this computer".to_string(),
     })?;
     let version = parse_version(&output_of(&ffmpeg, &["-hide_banner", "-version"]).await?).unwrap_or_else(|| "unknown".into());
-    // ffprobe must run too, or nothing works.
-    output_of(&ffprobe, &["-hide_banner", "-version"]).await?;
-    let encoders = parse_encoders(&output_of(&ffmpeg, &["-hide_banner", "-encoders"]).await?);
+    // ffprobe must run too, or nothing works. The questions are asked side by side.
+    let (probe, encoders, filters, xfade) = tokio::join!(
+        output_of(&ffprobe, &["-hide_banner", "-version"]),
+        output_of(&ffmpeg, &["-hide_banner", "-encoders"]),
+        output_of(&ffmpeg, &["-hide_banner", "-filters"]),
+        output_of(&ffmpeg, &["-hide_banner", "-h", "filter=xfade"]),
+    );
+    probe?;
+    let encoders = parse_encoders(&encoders?);
     // Optional: without them every filter is assumed to exist.
-    let filters = output_of(&ffmpeg, &["-hide_banner", "-filters"]).await.map(|o| parse_filters(&o)).unwrap_or_default();
-    let xfade = output_of(&ffmpeg, &["-hide_banner", "-h", "filter=xfade"]).await.map(|o| parse_xfade(&o)).unwrap_or_default();
+    let filters = filters.map(|o| parse_filters(&o)).unwrap_or_default();
+    let xfade = xfade.map(|o| parse_xfade(&o)).unwrap_or_default();
     Ok(Tools { ffmpeg, ffprobe, source, version, encoders, filters, xfade })
 }
 

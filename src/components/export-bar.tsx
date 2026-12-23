@@ -278,7 +278,7 @@ export function ExportBar({
   }, [reelBlocked, reelPieces, reelOptions, reelPreview, clearNotes, setFailure]);
 
   const blocked = !media || !ready || !preview?.summary;
-  const blockedWhy = blocked ? exportWhy({ media: !!media, ready, planning: !preview?.summary, error: preview?.error ?? null }) : null;
+  const blockedWhy = blocked ? exportWhy({ media: !!media, ready, planning: !preview?.summary, error: preview?.error ?? null, gpuCheck: gpu && !!tools?.hardwarePending }) : null;
   const start = useCallback(
     async (goal?: Goal) => {
       if (blocked || !media || !options) return;
