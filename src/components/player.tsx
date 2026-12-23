@@ -411,7 +411,7 @@ export function Player({
             </Button>
           </Tooltip>
           <Slider
-            className="hidden w-16 @3xl:flex"
+            className="hidden w-16 @4xl:flex"
             aria-label="Volume"
             min={0}
             max={1}
@@ -458,7 +458,7 @@ export function Player({
               </Button>
             </Tooltip>
             <label className="flex items-center gap-1 px-1 text-xs whitespace-nowrap" title="Segment length">
-              <span className="hidden text-fg-faint @3xl:inline">Length</span>
+              <span className="hidden text-fg-faint @4xl:inline">Length</span>
               <input
                 ref={lengthInput}
                 value={lengthText ?? (altered ? `${formatTime(length)} → ${formatTime(outLength(sel))}` : formatTime(length))}
@@ -557,7 +557,7 @@ export function Player({
               const can = dir === "undo" ? canUndo : canRedo;
               const Icon = dir === "undo" ? Undo2 : Redo2;
               return (
-                <Why key={dir} reason={can ? null : `Nothing to ${dir}`} className="hidden @2xl:inline-flex">
+                <Why key={dir} reason={can ? null : `Nothing to ${dir}`} className="hidden shrink-0 @2xl:inline-flex">
                   <Tooltip label={dir === "undo" ? <>Undo <Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></> : <>Redo <Kbd>Ctrl</Kbd> <Kbd>Y</Kbd></>}>
                     <Button variant="ghost" size="icon" aria-label={dir === "undo" ? "Undo" : "Redo"} disabled={!can} onClick={() => onHistory(dir)}>
                       <Icon />
