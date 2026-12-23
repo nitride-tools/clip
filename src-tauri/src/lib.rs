@@ -599,7 +599,8 @@ struct StripFrame {
 /// Filmstrip frames for `path`: cached ones now, the rest arrive as `filmstrip` events.
 #[tauri::command]
 async fn filmstrip(app: AppHandle, state: State<'_, AppState>, path: String, duration: f64, count: usize) -> Res<Vec<Option<String>>> {
-    let t = ffmpeg_tools(&state)?;
+    // A file passed at launch is playing before the tools are detected.
+    let t = tools_ready(&state).await?;
     let count = count.clamp(1, 120);
     let p = PathBuf::from(&path);
     let s = library::stamp(&p)?;
