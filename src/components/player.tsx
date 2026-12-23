@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
 import { Tooltip, Why } from "@/components/ui/tooltip";
-import { api, errorText, type ExportSettings, fileUrl, type OpenInfo, type Probe } from "@/lib/api";
+import { api, errorText, type ExportSettings, fileUrl, type Incomplete, type OpenInfo, type Probe } from "@/lib/api";
 import { displaySize, type Frame } from "@/lib/frame";
 import { liveHeight, type PlayerStatus } from "@/lib/playback";
 import { activate, activeOf, add, hit, MAX_VOLUME, move, outLength, parseLength, remove, setIn, setLength, setOut, type Segments, setSpeed, setVolume, SPEEDS, speedOf, step, stepSpeed, toggleMute, volumeOf } from "@/lib/segments";
@@ -74,6 +74,7 @@ export function Player({
   open,
   video: info,
   status,
+  incomplete,
   fps,
   duration,
   segments,
@@ -97,6 +98,8 @@ export function Player({
   open: OpenInfo | null;
   video: Probe["video"];
   status: PlayerStatus;
+  /** The file stops before its stated length. */
+  incomplete: Incomplete | null;
   fps: number;
   duration: number;
   segments: Segments;
@@ -344,9 +347,14 @@ export function Player({
         />
         {still && <img src={fileUrl(still)} alt="" draggable={false} className="pointer-events-none absolute size-full object-contain" />}
         {ready && display && frameSettings && <CropFrame display={display} settings={frameSettings} onFrame={onFrame} onClick={boxClick} onDouble={boxDouble} />}
-        {pb.mode === "live" && ready && (
-          <span className="pointer-events-none absolute top-2 left-2 rounded-sm bg-overlay px-1 text-2xs text-fg-muted tabular">Preview transcoded · {liveHeight(info)}p</span>
-        )}
+        <div className="pointer-events-none absolute top-2 left-2 flex gap-1 text-2xs tabular">
+          {pb.mode === "live" && ready && <span className="rounded-sm bg-overlay px-1 text-fg-muted">Preview transcoded · {liveHeight(info)}p</span>}
+          {incomplete && status.kind !== "idle" && (
+            <span role="status" className="rounded-sm bg-overlay px-1 text-warning">
+              Incomplete file{incomplete.endsAt == null ? "" : ` · ends at ${formatTime(incomplete.endsAt, 0)}`}
+            </span>
+          )}
+        </div>
         {status.kind === "idle" && (
           <div className="absolute inset-0 bg-panel">
             <EmptyState

@@ -146,6 +146,11 @@ export interface AppInfo {
   sizePresets: SizePreset[];
 }
 
+/** A file that ends before its stated length; `endsAt` in seconds when known. */
+export interface Incomplete {
+  endsAt: number | null;
+}
+
 export interface ToolsStatus {
   ok: boolean;
   error: string | null;
@@ -379,6 +384,7 @@ export const api = {
   clipEntry: (path: string) => invoke<ClipEntry>("clip_entry", { path }),
   openMedia: (path: string) => invoke<OpenInfo>("open_media", { path }),
   probeMedia: (path: string) => invoke<Probe>("probe_media", { path }),
+  checkMedia: (path: string) => invoke<Incomplete | null>("check_media", { path }),
   liveSource: (path: string) => invoke<string>("live_source", { path }),
   filmstrip: (path: string, duration: number, count: number) => invoke<(string | null)[]>("filmstrip", { path, duration, count }),
   planExport: (path: string, options: ExportOptions) => invoke<PlanPreview>("plan_export", { path, options }),

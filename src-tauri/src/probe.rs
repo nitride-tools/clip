@@ -187,6 +187,60 @@ fn sum_packets(text: &str) -> (u64, u64) {
     sum
 }
 
+/// ffprobe's last line in a few plain words, without the path in front of it.
+fn read_error(stderr: &str) -> String {
+    let line = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if line.is_empty() || line.contains("Invalid data found") || line.contains("moov atom not found") || line.contains("End of file") {
+        return "Damaged or not a video".into();
+    }
+    line.rsplit_once(": ").map_or(line, |(_, reason)| reason).to_string()
+}
+
+/// A file that ends before it says it does: a cut-off copy or an interrupted recording.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incomplete {
+    /// File-relative seconds of the last data, when it could be read.
+    pub ends_at: Option<f64>,
+}
+
+/// The end of the last of the `pts_time,duration_time` lines.
+fn last_end(packets: &str) -> Option<f64> {
+    packets
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.trim().split(',');
+            let t: f64 = f.next()?.parse().ok()?;
+            Some(t + f.next().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0))
+        })
+        .reduce(f64::max)
+}
+
+/// Judge what reading the last seconds gave. `p.duration` is what the file claims.
+fn judge(p: &Probe, read: bool, stdout: &str, stderr: &str) -> Option<Incomplete> {
+    let cut = stderr.contains("ended prematurely");
+    if !read && !cut {
+        return None;
+    }
+    let end = last_end(stdout).map(|t| t - p.start_time);
+    let short = (p.duration * 0.25).min(2.0);
+    end.is_none_or(|e| p.duration - e > short).then_some(Incomplete { ends_at: end })
+}
+
+/// Read the packets of the last ten seconds (nothing is decoded) and see whether they are there.
+pub async fn incomplete(ffprobe: &Path, input: &Path, p: &Probe) -> Option<Incomplete> {
+    if p.duration <= 0.0 || p.video.is_none() {
+        return None;
+    }
+    let from = format!("{:.3}%", p.start_time + (p.duration - 10.0).max(0.0));
+    let fut = command(ffprobe)
+        .args(["-v", "error", "-read_intervals", &from, "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"])
+        .arg(input)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(10), fut).await.ok()?.ok()?;
+    judge(p, out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+}
+
 pub async fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
     let fut = command(ffprobe)
         .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
@@ -197,9 +251,8 @@ pub async fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
         .map_err(|_| "ffprobe timed out".to_string())?
         .map_err(|e| format!("Could not run ffprobe: {e}"))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        return Err(if msg.is_empty() { "Not a media file".into() } else { msg.to_string() });
+        let empty = std::fs::metadata(input).is_ok_and(|m| m.len() == 0);
+        return Err(if empty { "The file is empty".into() } else { read_error(&String::from_utf8_lossy(&out.stderr)) });
     }
     let mut p = parse(&String::from_utf8_lossy(&out.stdout))?;
     if p.size == 0 {
@@ -211,6 +264,25 @@ pub async fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_errors_are_short_and_without_the_path() {
+        assert_eq!(read_error("[mov @ 0] moov atom not found\nC:/a b/x.mp4: Invalid data found when processing input\n"), "Damaged or not a video");
+        assert_eq!(read_error("C:/x.mp4: Permission denied"), "Permission denied");
+        assert_eq!(read_error(""), "Damaged or not a video");
+    }
+
+    #[test]
+    fn a_file_that_stops_early_is_incomplete() {
+        let mut p = parse(include_str!("fixtures/h264_720p.json")).unwrap();
+        (p.start_time, p.duration) = (3.0, 20.0);
+        let cut = Some(Incomplete { ends_at: Some(10.0) });
+        assert_eq!(judge(&p, true, "12.9,0.1\r\n12.0,0.1\nN/A,N/A\n", ""), cut);
+        assert_eq!(judge(&p, true, "22.5,0.033\n", ""), None, "within two seconds of the end");
+        assert_eq!(judge(&p, true, "", ""), Some(Incomplete { ends_at: None }));
+        assert_eq!(judge(&p, false, "", "Could not seek"), None, "no seeking is not a damaged file");
+        assert_eq!(judge(&p, false, "", "File ended prematurely"), Some(Incomplete { ends_at: None }));
+    }
 
     #[test]
     fn packet_sizes_add_up_by_kind() {

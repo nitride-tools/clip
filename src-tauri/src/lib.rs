@@ -698,6 +698,15 @@ async fn probe_media(state: State<'_, AppState>, path: String) -> Res<Probe> {
     Ok(probe)
 }
 
+/// Whether the open file stops before its stated length. Asked after playback has started.
+#[tauri::command]
+async fn check_media(state: State<'_, AppState>, path: String) -> Res<Option<probe::Incomplete>> {
+    let p = PathBuf::from(&path);
+    let probe = probe_for(&state, &p).await?;
+    let t = tools_ready(&state).await?;
+    Ok(probe::incomplete(&t.ffprobe, &p, &probe).await)
+}
+
 /// Base URL of the live preview stream for `path` (the player appends `?t=<seconds>`).
 #[tauri::command]
 async fn live_source(state: State<'_, AppState>, path: String) -> Res<String> {
@@ -1453,6 +1462,7 @@ pub fn run() {
             save_settings,
             take_pending_open,
             tools_status,
+            check_media,
             install_ffmpeg,
             cancel_install,
             check_update,

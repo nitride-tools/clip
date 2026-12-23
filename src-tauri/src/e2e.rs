@@ -172,6 +172,25 @@ async fn a_frame_past_the_end_of_the_video_is_the_last_one() {
 }
 
 #[tokio::test]
+async fn a_cut_off_file_is_told_from_a_whole_one() {
+    let Some((t, _, f)) = setup().await else { return };
+    for name in ["whole.mp4", "whole.mkv"] {
+        let out = f.dir.join(name);
+        ff(&t.ffmpeg, &["-i", f.clip.to_str().unwrap(), "-c", "copy", "-movflags", "+faststart"], &out);
+        let p = probe::probe(&t.ffprobe, &out).await.unwrap();
+        assert_eq!(probe::incomplete(&t.ffprobe, &out, &p).await, None, "{name}");
+        let bytes = std::fs::read(&out).unwrap();
+        let cut = f.dir.join(format!("cut-{name}"));
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        let p = probe::probe(&t.ffprobe, &cut).await.unwrap();
+        assert!(probe::incomplete(&t.ffprobe, &cut, &p).await.is_some(), "cut {name}");
+    }
+    assert_eq!(probe::probe(&t.ffprobe, &f.offset).await.map(|p| p.start_time > 1.0), Ok(true));
+    let p = probe::probe(&t.ffprobe, &f.offset).await.unwrap();
+    assert_eq!(probe::incomplete(&t.ffprobe, &f.offset, &p).await, None, "a start time is not a gap");
+}
+
+#[tokio::test]
 async fn every_available_format() {
     let Some((t, caps, f)) = setup().await else { return };
     let q = Goal::Quality { level: Level::Low };

@@ -86,7 +86,7 @@ export function usePlayback(
     const next = (sourceError: boolean) => {
       if (dead) return;
       clearTimeout(timer);
-      if (clock.current.mode === "live") return error("The preview stream failed");
+      if (clock.current.mode === "live") return error("No video could be decoded");
       if (sourceError && index + 1 < open.sources.length) {
         index++;
         loadDirect();
@@ -98,7 +98,7 @@ export function usePlayback(
     const onMeta = () => {
       if (v.videoWidth === 0) {
         // Audio decoded, video did not: unsupported video codec.
-        if (clock.current.mode === "live") error("The preview stream has no video");
+        if (clock.current.mode === "live") error("No video could be decoded");
         else next(false);
         return;
       }

@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import {
-  type AppInfo, api, baseName, errorText, type ExportPrefs, isVideo, type MediaInfo, type OpenInfo, type Outcome,
+  type AppInfo, api, baseName, errorText, type ExportPrefs, type Incomplete, isVideo, type MediaInfo, type OpenInfo, type Outcome,
   type Probe, type Settings, type ToolsStatus, VIDEO_EXTS,
 } from "@/lib/api";
 import { clipFiles } from "@/lib/clip-files";
@@ -74,6 +74,7 @@ export default function App() {
   const [lastPath, setLastPath] = useState<string | null>(null);
   const [status, setStatus] = useState<PlayerStatus>({ kind: "idle" });
   const [duration, setDuration] = useState(0);
+  const [incomplete, setIncomplete] = useState<Incomplete | null>(null);
   const durationRef = useRef(0);
   const [segs, setSegs] = useState<Segments>(() => full(0));
   const [frames, setFrames] = useState<(string | null)[]>([]);
@@ -211,6 +212,7 @@ export default function App() {
       setLastPath(path);
       setFrames([]);
       setProbe(null);
+      setIncomplete(null);
       setDuration(0);
       durationRef.current = 0;
       setSegs(full(0));
@@ -232,6 +234,10 @@ export default function App() {
         .then((p) => {
           if (mediaRef.current !== o) return;
           setProbe(p);
+          api
+            .checkMedia(path)
+            .then((c) => mediaRef.current === o && setIncomplete(c))
+            .catch(() => {});
           // The element's own duration wins when it is already known.
           if (durationRef.current > 0) return;
           durationRef.current = p.duration;
@@ -957,6 +963,7 @@ export default function App() {
               open={opened}
               video={probe?.video ?? null}
               status={status}
+              incomplete={incomplete}
               fps={probe?.video?.fps ?? 30}
               duration={duration}
               segments={segs}
