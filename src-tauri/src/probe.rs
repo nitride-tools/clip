@@ -232,7 +232,8 @@ pub async fn incomplete(ffprobe: &Path, input: &Path, p: &Probe) -> Option<Incom
     if p.duration <= 0.0 || p.video.is_none() {
         return None;
     }
-    let from = format!("{:.3}%", p.start_time + (p.duration - 10.0).max(0.0));
+    // With no end given, ffprobe 9.0 returns nothing about one time in ten, without an error.
+    let from = format!("{:.3}%+3600", p.start_time + (p.duration - 10.0).max(0.0));
     let fut = command(ffprobe)
         .args(["-v", "error", "-read_intervals", &from, "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"])
         .arg(input)
