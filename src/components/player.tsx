@@ -421,7 +421,7 @@ export function Player({
             onValueChange={([v]) => setVol({ volume: v ?? 1, muted: false })}
           />
           <Tooltip label={<>Save frame as PNG <Kbd>Ctrl</Kbd> <Kbd>Shift</Kbd> <Kbd>S</Kbd></>}>
-            <Button variant="ghost" size="icon" className="hidden @xl:inline-flex" aria-label="Save frame" disabled={!ready} onClick={() => actions.grabFrame()}>
+            <Button variant="ghost" size="icon" className="hidden @2xl:inline-flex" aria-label="Save frame" disabled={!ready} onClick={() => actions.grabFrame()}>
               <Camera />
             </Button>
           </Tooltip>
@@ -434,18 +434,18 @@ export function Player({
             <Tooltip label={<>Jump to in <Kbd>Shift</Kbd> <Kbd>I</Kbd></>}>
               <button
                 type="button"
-                className={cn("hidden h-6 rounded-sm px-1 text-xs text-fg-muted tabular hover:bg-hover hover:text-fg disabled:opacity-50", altered ? "@3xl:block" : "@xl:block")}
+                className={cn("hidden h-6 rounded-sm px-1 text-xs text-fg-muted tabular hover:bg-hover hover:text-fg disabled:opacity-50", altered ? "@3xl:block" : "@2xl:block")}
                 disabled={!ready}
                 onClick={() => seek(sel.start)}
               >
                 {formatTime(sel.start)}
               </button>
             </Tooltip>
-            <span className={cn("hidden text-xs text-fg-faint", altered ? "@3xl:inline" : "@xl:inline")}>–</span>
+            <span className={cn("hidden text-xs text-fg-faint", altered ? "@3xl:inline" : "@2xl:inline")}>–</span>
             <Tooltip label={<>Jump to out <Kbd>Shift</Kbd> <Kbd>O</Kbd></>}>
               <button
                 type="button"
-                className={cn("hidden h-6 rounded-sm px-1 text-xs text-fg-muted tabular hover:bg-hover hover:text-fg disabled:opacity-50", altered ? "@3xl:block" : "@xl:block")}
+                className={cn("hidden h-6 rounded-sm px-1 text-xs text-fg-muted tabular hover:bg-hover hover:text-fg disabled:opacity-50", altered ? "@3xl:block" : "@2xl:block")}
                 disabled={!ready}
                 onClick={() => seek(sel.end)}
               >
@@ -526,7 +526,7 @@ export function Player({
                     size="sm"
                     aria-label="Segment export volume"
                     disabled={!ready}
-                    className={cn("hidden px-1 @xl:inline-flex", segVolume !== 1 && "bg-accent-subtle text-accent hover:bg-accent-subtle hover:text-accent")}
+                    className={cn("hidden px-1 @2xl:inline-flex", segVolume !== 1 && "bg-accent-subtle text-accent hover:bg-accent-subtle hover:text-accent")}
                   >
                     {segVolume === 0 ? <VolumeX /> : <AudioLines />}
                     {segVolume !== 1 && segVolume !== 0 && <span className="tabular">{Math.round(segVolume * 100)}%</span>}
@@ -557,7 +557,7 @@ export function Player({
               const can = dir === "undo" ? canUndo : canRedo;
               const Icon = dir === "undo" ? Undo2 : Redo2;
               return (
-                <Why key={dir} reason={can ? null : `Nothing to ${dir}`} className="hidden shrink-0 @2xl:inline-flex">
+                <Why key={dir} reason={can ? null : `Nothing to ${dir}`} className="hidden shrink-0 @3xl:inline-flex">
                   <Tooltip label={dir === "undo" ? <>Undo <Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></> : <>Redo <Kbd>Ctrl</Kbd> <Kbd>Y</Kbd></>}>
                     <Button variant="ghost" size="icon" aria-label={dir === "undo" ? "Undo" : "Redo"} disabled={!can} onClick={() => onHistory(dir)}>
                       <Icon />
