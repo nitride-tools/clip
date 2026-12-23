@@ -222,12 +222,16 @@ If a source fails (`error` event, audio decodes but the video track does not, or
 
 Times are relative to the file's start time, as exports are. Exports always read the original file. `SNIP_PREVIEW=live` forces the live stream.
 
+A file that cannot be read says why ("Damaged or not a video", "The file is empty"). One that stops before the length it claims shows "Incomplete file" and where it ends.
+
 ## ffmpeg
 
 Nitride Clip uses `ffmpeg` and `ffprobe`, and looks for them in this order:
 1. the path set in Settings;
 2. a copy Nitride Clip downloaded into its data folder;
 3. `PATH`, plus the usual Homebrew/MacPorts/`/usr/local` folders.
+
+What an ffmpeg build can encode, and whether the GPU works, is checked once and remembered until ffmpeg, the GPU driver or Nitride Clip changes; it is checked again in the background after launch. Software exports do not wait for the GPU test.
 
 If none is found, the first-run screen offers **Download** (with progress and Cancel) or **Locate…**. The download sources are in one table (`ROWS` in `src-tauri/src/fetch.rs`):
 
