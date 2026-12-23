@@ -2356,11 +2356,12 @@ pub fn sanitize_stem(name: &str, ext: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
         .collect();
     let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    let reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"];
+    // A device name stays one with an extension after it (`NUL.backup.mp4`).
+    let (base, rest) = cleaned.split_at(cleaned.find('.').unwrap_or(cleaned.len()));
     if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
         "clip".into()
-    } else if reserved.iter().any(|r| r.eq_ignore_ascii_case(&cleaned)) {
-        format!("{cleaned}_")
+    } else if crate::files::DEVICES.iter().any(|d| d.eq_ignore_ascii_case(base.trim_end())) {
+        format!("{base}_{rest}")
     } else {
         cleaned.chars().take(180).collect()
     }
@@ -2666,6 +2667,8 @@ mod tests {
         assert_eq!(sanitize_stem("v1.2 final", "mp4"), "v1.2 final");
         assert_eq!(sanitize_stem("...", "mp4"), "clip");
         assert_eq!(sanitize_stem("con", "gif"), "con_");
+        assert_eq!(sanitize_stem("NUL.backup", "mp4"), "NUL_.backup");
+        assert_eq!(sanitize_stem("com9", "mp4"), "com9_");
         assert_eq!(sanitize_stem("ünïcødé 名前", "mp4"), "ünïcødé 名前");
         let dir = Path::new("/out");
         let taken = [dir.join("a-clip.mp4"), dir.join("a-clip-2.mp4")];
