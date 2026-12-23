@@ -238,11 +238,11 @@ export default function App() {
       api
         .probeMedia(path)
         .then((p) => {
-          if (mediaRef.current !== o) return;
+          if (asked.current !== turn) return;
           setProbe(p);
           api
             .checkMedia(path)
-            .then((c) => mediaRef.current === o && setIncomplete(c))
+            .then((c) => asked.current === turn && setIncomplete(c))
             .catch(() => {});
           // The element's own duration wins when it is already known.
           if (durationRef.current > 0) return;
@@ -251,7 +251,7 @@ export default function App() {
           setSegs(restore(p.duration));
         })
         .catch((e) => {
-          if (mediaRef.current === o) setStatus({ kind: "error", message: errorText(e) });
+          if (asked.current === turn) setStatus({ kind: "error", message: errorText(e) });
         });
       if (o.folder && !isInside(o.folder, dir)) {
         const known = info && (info.folders.includes(o.folder) || info.exportDir === o.folder);
