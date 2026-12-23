@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { keyOf } from "@/lib/keys";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowDown, ArrowUp, ChevronDown, Film, FolderOpen, MoreHorizontal, PanelLeftClose, RefreshCw, Search } from "lucide-react";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
@@ -511,14 +512,14 @@ export function ClipList({
     };
     // Ctrl/Cmd/Alt chords belong to the app, except these.
     const chord = k.ctrlKey || k.metaKey || k.altKey;
-    const combo = `${k.altKey ? "alt+" : ""}${k.shiftKey ? "shift+" : ""}${k.key.toLowerCase()}`;
+    const combo = `${k.altKey ? "alt+" : ""}${k.shiftKey ? "shift+" : ""}${keyOf(k).toLowerCase()}`;
     const own = ["a", "c", "alt+c", "delete", "enter", "shift+enter", "shift+b", "shift+h", "shift+m"];
     if (chord && !((k.ctrlKey || k.metaKey) && own.includes(combo))) return;
     const clip = row?.kind === "clip" ? row.entry : null;
     /** What a key acts on: the selection, else the focused clip. */
     const acts = () => (picked > 0 ? selectedClips() : clip ? [clip] : []);
     let handled = true;
-    switch (chord ? `chord:${combo}` : k.key) {
+    switch (chord ? `chord:${combo}` : keyOf(k)) {
       case "chord:a":
         onSelection(sel.selectAll(selection, visibleClips));
         break;

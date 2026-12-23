@@ -228,23 +228,29 @@ pub fn write_manifest(dir: &Path, m: &Manifest) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Announces this app. Called once at startup, off the main thread.
+/// Announces this app. Called once at startup, off the main thread. A debug build only does so in
+/// `$NITRIDE_APPS_DIR`, or other apps would open it instead of the installed copy.
 pub fn announce(me: &Tool, version: &str) -> std::io::Result<bool> {
+    if cfg!(debug_assertions) && std::env::var_os("NITRIDE_APPS_DIR").is_none() {
+        return Ok(false);
+    }
     let dir = apps_dir().ok_or_else(|| std::io::Error::other("no config dir"))?;
     let exe = own_exe().ok_or_else(|| std::io::Error::other("no executable path"))?;
     write_manifest(&dir, &me.manifest(version, exe))
 }
 
-/// Every readable manifest in `dir` whose executable still exists.
+/// Every readable manifest in `dir` that is named after its id and whose executable still exists.
 pub fn read_manifests(dir: &Path) -> Vec<Manifest> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Manifest> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .filter_map(|s| serde_json::from_str::<Manifest>(&s).ok())
-        .filter(|m| m.v >= 1 && !m.id.is_empty() && m.exe.is_file())
+        .filter_map(|p| {
+            let m = serde_json::from_str::<Manifest>(&std::fs::read_to_string(&p).ok()?).ok()?;
+            (p.file_stem()? == m.id.as_str()).then_some(m)
+        })
+        .filter(|m| m.v >= 1 && !m.id.is_empty() && m.exe.is_absolute() && m.exe.is_file())
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
@@ -398,6 +404,8 @@ pub fn find_targets(me: &str, selection: &[String]) -> Vec<Target> {
 // ---------------------------------------------------------------------------------------------
 // Launch contract: nitride-<id> [--from=<id>] [--action=<name>] [--list=<file>] [paths or URLs…]
 
+const LIST_PREFIX: &str = "nitride-list-";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launch {
@@ -422,8 +430,14 @@ fn resolve(arg: &str, cwd: &Path) -> Option<String> {
     p.exists().then(|| p.to_string_lossy().into_owned())
 }
 
+/// A selection written by `send_args`, not some file of the user's.
+fn is_own_list(file: &Path) -> bool {
+    file.starts_with(std::env::temp_dir()) && file.file_name().is_some_and(|n| n.to_string_lossy().starts_with(LIST_PREFIX))
+}
+
 /// Parses the arguments after the program name. Relative paths resolve against `cwd`; missing
-/// paths and unknown options are dropped; a `--list` file is read and then deleted.
+/// paths and unknown options are dropped; a `--list` file is read, and deleted if
+/// `send_args` made it.
 pub fn parse_launch(args: impl IntoIterator<Item = String>, cwd: &Path) -> Launch {
     let mut l = Launch::default();
     let mut options = true;
@@ -440,7 +454,9 @@ pub fn parse_launch(args: impl IntoIterator<Item = String>, cwd: &Path) -> Launc
                     let file = cwd.join(v);
                     if let Ok(text) = std::fs::read_to_string(&file) {
                         l.paths.extend(text.lines().map(str::trim).filter(|s| !s.is_empty()).filter_map(|s| resolve(s, cwd)));
-                        let _ = std::fs::remove_file(&file);
+                        if is_own_list(&file) {
+                            let _ = std::fs::remove_file(&file);
+                        }
                     }
                 }
                 _ => {}
@@ -461,7 +477,7 @@ pub fn send_args(from: &str, action: Option<&str>, paths: &[String], list_dir: &
     let len: usize = paths.iter().map(|p| p.len() + 3).sum();
     if len > MAX_ARGS_LEN {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let file = list_dir.join(format!("nitride-list-{}-{nanos}.txt", std::process::id()));
+        let file = list_dir.join(format!("{LIST_PREFIX}{}-{nanos}.txt", std::process::id()));
         std::fs::write(&file, paths.join("\n"))?;
         let mut arg = OsString::from("--list=");
         arg.push(file.as_os_str());
@@ -492,6 +508,8 @@ pub fn spawn(exe: &Path, args: &[OsString]) -> Result<(), String> {
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        // Ours, not the target's: it would announce itself with this path.
+        cmd.env_remove("APPIMAGE").env_remove("APPDIR");
     }
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
     // Reap it when it exits so no zombie is left behind.
@@ -619,6 +637,7 @@ mod tests {
         write_manifest(&dir, &manifest("clip", &clip)).unwrap();
         write_manifest(&dir, &manifest("pdf", &root.join("gone"))).unwrap();
         std::fs::write(dir.join("broken.json"), "{").unwrap();
+        std::fs::copy(dir.join("clip.json"), dir.join("hash.json")).unwrap(); // not named after its id
         std::fs::write(dir.join("notes.txt"), "{}").unwrap();
         // A tool that shipped after this app: unknown to the catalogue, still read.
         std::fs::write(
@@ -759,14 +778,18 @@ mod tests {
     }
 
     #[test]
-    fn list_file_is_read_then_deleted() {
+    fn only_our_own_list_file_is_deleted() {
         let cwd = temp_dir("list");
         let a = touch(&cwd.join("a.mp4"));
         let b = touch(&cwd.join("b.mp4"));
         std::fs::write(cwd.join("sel.txt"), format!("{a}\r\n\nb.mp4\n/missing\n")).unwrap();
         let l = parse_launch(["--list=sel.txt".into()], &cwd);
         assert_eq!(l.paths, [a, b]);
-        assert!(!cwd.join("sel.txt").exists());
+        assert!(cwd.join("sel.txt").exists(), "the user's file stays");
+        let args = send_args("pdf", None, &vec![l.paths[0].clone(); 400], &cwd).unwrap();
+        let arg = args[1].to_string_lossy().into_owned();
+        assert_eq!(parse_launch([arg.clone()], &cwd).paths.len(), 400);
+        assert!(!Path::new(arg.strip_prefix("--list=").unwrap()).exists());
     }
 
     #[test]

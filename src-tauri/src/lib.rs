@@ -674,8 +674,11 @@ async fn plan_measured(state: &AppState, probe: &Probe, path: &Path, o: &ExportO
     let wanted = o.goal == plan::Goal::Copy || plan.target_bytes.is_some_and(|t| guess <= t.saturating_mul(3));
     if wanted && guess <= MEASURE_LIMIT {
         if let Ok(t) = tools_ready(state).await {
-            if let Some(bytes) = copied_bytes(&t.ffprobe, probe, path, o.start, o.end, o.audio.as_deref()).await {
-                plan.measured_copy(bytes);
+            // Audio that is mixed during a copy weighs its new bitrate, not the source's.
+            let mixed = (o.goal == plan::Goal::Copy).then_some(plan.summary.audio_kbps).flatten();
+            let audio = if mixed.is_some() { Some(&[][..]) } else { o.audio.as_deref() };
+            if let Some(bytes) = copied_bytes(&t.ffprobe, probe, path, o.start, o.end, audio).await {
+                plan.measured_copy(bytes + mixed.map_or(0, |k| (k as f64 * 125.0 * (o.end - o.start)) as u64));
             }
         }
     }
@@ -1222,7 +1225,9 @@ fn move_files(paths: Vec<String>, dir: String) -> Res<files::MoveReport> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let initial = file_args(std::env::args().skip(1), &cwd);
+    // Parsed in `setup`: parsing uses up a `--list` file, and a second start must leave it to the
+    // running instance.
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let app = tauri::Builder::default()
         // Must be first: a second launch forwards its file arguments here and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
@@ -1244,6 +1249,7 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            let initial = file_args(args, &cwd);
             let config_file = app.path().app_config_dir()?.join("settings.json");
             migrate_settings(&config_file);
             // Announce Clip to the other Nitride apps; never blocks startup.
@@ -1409,7 +1415,7 @@ mod tests {
         let args = ["--from=probe", "--action=open", &format!("--list={}", list.display()), "--", "a.mp4", "-b.mkv", "folder", "https://example.test/v.mp4"];
         let got = file_args(args.map(String::from), &dir);
         assert_eq!(got, vec![dir.join("c.mov"), dir.join("a.mp4"), dir.join("-b.mkv")]);
-        assert!(!list.exists(), "the list file is deleted after reading");
+        assert!(list.exists(), "a list file Clip did not write stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, CircleCheck, Clipboard, ExternalLink, FolderOpen, ListOrdered, Pause, Play, RotateCcw, X } from "lucide-react";
+import { keyOf } from "@/lib/keys";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { fileName, FileActions, run } from "@/components/file-actions";
@@ -67,7 +68,7 @@ export function QueuePage({ queue }: { queue: QueueState }) {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       const mod = e.ctrlKey || e.metaKey;
-      const key = e.key;
+      const key = keyOf(e);
       const stop = () => e.preventDefault();
       if (mod && !e.altKey) {
         if (!current) return;

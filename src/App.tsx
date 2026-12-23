@@ -27,6 +27,7 @@ import {
 } from "@/lib/api";
 import { clipFiles } from "@/lib/clip-files";
 import { isInside } from "@/lib/clip-tree";
+import { keyOf } from "@/lib/keys";
 import * as R from "@/lib/reel";
 import * as sel from "@/lib/selection";
 import { activeOf, describeEdit, fit, full, type Segments } from "@/lib/segments";
@@ -314,6 +315,8 @@ export default function App() {
       });
     void take();
     const un = listen("open-pending", () => void take());
+    // One that came in before the listener was ready.
+    void un.then(take);
     return () => {
       void un.then((f) => f());
     };
@@ -508,29 +511,32 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector("[role=dialog], [role=listbox], [role=menu]")) return;
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && (e.key === "o" || e.key === "O")) {
+      // AltGr types [ and ] on many layouts and arrives as Ctrl+Alt.
+      const altGr = e.getModifierState("AltGraph") && (e.key === "[" || e.key === "]");
+      const mod = !altGr && (e.ctrlKey || e.metaKey);
+      const key = keyOf(e);
+      if (mod && (key === "o" || key === "O")) {
         e.preventDefault();
         void pickFile();
         return;
       }
-      if (mod && !e.shiftKey && (e.key === "e" || e.key === "E")) {
+      if (mod && !e.shiftKey && (key === "e" || key === "E")) {
         e.preventDefault();
         exporter.current?.start();
         return;
       }
-      if (mod && (e.key === "j" || e.key === "J")) {
+      if (mod && (key === "j" || key === "J")) {
         e.preventDefault();
         exporter.current?.toggleJoin();
         return;
       }
-      if (mod && e.shiftKey && (e.key === "c" || e.key === "C") && !isTyping(e.target)) {
+      if (mod && e.shiftKey && (key === "c" || key === "C") && !isTyping(e.target)) {
         e.preventDefault();
         exporter.current?.copyResult();
         return;
       }
       if (mod && !e.altKey && view === "player" && !isTyping(e.target)) {
-        const k = e.key.toLowerCase();
+        const k = key.toLowerCase();
         const dir = k === "z" && !e.shiftKey ? "undo" : k === "y" || (k === "z" && e.shiftKey) ? "redo" : null;
         if (dir) {
           e.preventDefault();
@@ -566,7 +572,7 @@ export default function App() {
         exporter.current?.focusName();
         return;
       }
-      if (mod && e.shiftKey && (e.key === "r" || e.key === "R")) {
+      if (mod && e.shiftKey && (key === "r" || key === "R")) {
         e.preventDefault();
         exporter.current?.startReel();
         return;
@@ -595,13 +601,13 @@ export default function App() {
         }
         return;
       }
-      if (mod || e.altKey || isTyping(e.target) || view !== "player") return;
+      if (mod || (e.altKey && !altGr) || isTyping(e.target) || view !== "player") return;
       // A focused select, menu button or slider keeps the keys it uses itself.
       const own = (e.target as HTMLElement | null)?.closest?.("[role=combobox],[aria-haspopup=menu],[role=slider]");
       if (own && [" ", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
       const p = player.current;
       if (!p) return;
-      const k = e.key;
+      const k = key;
       const handled: Record<string, () => void> = {
         " ": () => p.togglePlay(),
         k: () => p.togglePlay(),
@@ -702,7 +708,8 @@ export default function App() {
   chordRef.current = (e: KeyboardEvent): boolean => {
       const typing = isTyping(e.target);
       const shift = e.shiftKey;
-      const k = e.key.toLowerCase();
+      const key = keyOf(e);
+      const k = key.toLowerCase();
       if (e.code === "Comma") {
         if (shift) setView((v) => (v === "settings" ? "player" : "settings"));
         else exporter.current?.openSettings();
@@ -724,8 +731,8 @@ export default function App() {
             list.current?.step(k === "arrowdown" ? 1 : -1);
             return true;
         }
-        if (/^[0-9]$/.test(e.key)) {
-          const to = e.key === "0" ? exportDir : folders[Number(e.key) - 1];
+        if (/^[0-9]$/.test(key)) {
+          const to = key === "0" ? exportDir : folders[Number(key) - 1];
           if (to) go(to);
           return true;
         }
