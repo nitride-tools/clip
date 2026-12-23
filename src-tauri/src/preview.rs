@@ -28,11 +28,13 @@ pub fn source_order(os: &str) -> &'static [SourceKind] {
     }
 }
 
-/// Encoders to try for the live stream, in order: working GPU H.264 encoders (when allowed),
-/// then x264.
-pub fn live_encoders(working_hw: &[String], gpu: bool) -> Vec<String> {
+/// Encoders to try for the live stream, in order: x264, then working GPU H.264 encoders (when
+/// allowed). Every seek starts a new ffmpeg, and x264 is making frames long before a GPU encoder
+/// has opened its session (to the first fragment: x264 about 0.25 s, NVENC 0.4-0.6 s, Quick Sync
+/// 1.3 s). With few cores the GPU goes first, to leave them for decoding.
+pub fn live_encoders(working_hw: &[String], gpu: bool, cores: usize) -> Vec<String> {
     let mut v: Vec<String> = if gpu { working_hw.iter().filter(|e| e.starts_with("h264_")).cloned().collect() } else { Vec::new() };
-    v.push("libx264".into());
+    v.insert(if cores >= 8 { 0 } else { v.len() }, "libx264".into());
     v
 }
 
@@ -77,7 +79,8 @@ pub fn live_args(p: &Probe, encoder: &str, input: &Path, start: f64) -> Vec<OsSt
     // A keyframe every half second: each one starts a fragment.
     a.extend(encoder_args(encoder, ((fps / 2.0).round() as u32).max(8)));
     a.extend(osargs!["-c:a", "aac", "-b:a", "128k", "-ac", "2"]);
-    a.extend(osargs!["-flush_packets", "1", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
+    // Fragments of 0.1 s, so the first is out after a few frames instead of after the second keyframe.
+    a.extend(osargs!["-frag_duration", "100000", "-flush_packets", "1", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
     a
 }
 
@@ -116,7 +119,7 @@ mod tests {
             a,
             "-hide_banner -nostdin -v error -ss 12.500 -i /v/a b.mkv -map 0:v:0 -map 0:a:0? -sn -dn -vf scale=-2:720,fps=60 \
              -c:v libx264 -preset ultrafast -tune zerolatency -crf 26 -pix_fmt yuv420p -g 30 \
-             -c:a aac -b:a 128k -ac 2 -flush_packets 1 -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1"
+             -c:a aac -b:a 128k -ac 2 -frag_duration 100000 -flush_packets 1 -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1"
         );
         // From the start: no -ss. Portrait phone video (rotated): scaled on the short side.
         let a = words(live_args(&probe(1920, 1080, 29.97, 90), "libx264", Path::new("i"), 0.0));
@@ -131,8 +134,9 @@ mod tests {
     #[test]
     fn encoder_choice() {
         let hw = vec!["h264_nvenc".to_string(), "hevc_nvenc".to_string()];
-        assert_eq!(live_encoders(&hw, true), ["h264_nvenc", "libx264"]);
-        assert_eq!(live_encoders(&hw, false), ["libx264"]);
-        assert_eq!(live_encoders(&[], true), ["libx264"]);
+        assert_eq!(live_encoders(&hw, true, 16), ["libx264", "h264_nvenc"]);
+        assert_eq!(live_encoders(&hw, true, 4), ["h264_nvenc", "libx264"]);
+        assert_eq!(live_encoders(&hw, false, 4), ["libx264"]);
+        assert_eq!(live_encoders(&[], true, 16), ["libx264"]);
     }
 }

@@ -710,7 +710,7 @@ async fn live_source(state: State<'_, AppState>, path: String) -> Res<String> {
     let gpu = lock(&state.settings).gpu;
     let hw = lock(&state.caps).hw.clone();
     let server = media_server(&state).await?;
-    Ok(server.live_url(media::LiveSource { ffmpeg: t.ffmpeg, input, probe, encoders: preview::live_encoders(&hw, gpu) }))
+    Ok(server.live_url(media::LiveSource { ffmpeg: t.ffmpeg, input, probe, encoders: preview::live_encoders(&hw, gpu, std::thread::available_parallelism().map_or(1, |n| n.get())) }))
 }
 
 #[derive(Serialize, Clone)]
