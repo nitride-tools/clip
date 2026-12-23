@@ -1196,9 +1196,7 @@ async fn save_frame(app: AppHandle, state: State<'_, AppState>, path: String, ti
             return Err("ffmpeg found no frame at that time".to_string());
         }
         std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
-        let output = plan::unique_path(&out_dir, &grab::grab_stem(&input, time), "png", |p| p.exists());
-        export::move_file(&tmp, &output).map_err(|e| format!("Cannot save {}: {e}", output.display()))?;
-        Ok(output)
+        export::place(&tmp, &out_dir, &grab::grab_stem(&input, time), "png").map_err(|e| format!("Cannot save in {}: {e}", out_dir.display()))
     });
     let _ = std::fs::remove_dir_all(&work);
     let output = moved?;

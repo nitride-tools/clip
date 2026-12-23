@@ -9,6 +9,31 @@ pub const DEVICES: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// A rename that never replaces: `to` appearing at any moment, even after the caller looked, is
+/// left alone (`std::fs::rename` would replace it). Done by giving the file its new name as a hard
+/// link first, where the disk and the file allow one.
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let taken = || Error::new(ErrorKind::AlreadyExists, "The name is taken");
+    // Not for a link, nor a read-only file (neither name could be removed again).
+    if std::fs::symlink_metadata(from)?.is_file() && !std::fs::metadata(from)?.permissions().readonly() {
+        match std::fs::hard_link(from, to) {
+            Ok(()) => {
+                return std::fs::remove_file(from).inspect_err(|_| {
+                    let _ = std::fs::remove_file(to);
+                })
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(taken()),
+            // No hard links here (exFAT, many shares), or another drive: `rename` says which.
+            Err(_) => {}
+        }
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(taken());
+    }
+    std::fs::rename(from, to)
+}
+
 /// Why `name` cannot be a file name on Windows, or `None` when it can.
 pub fn name_problem(name: &str) -> Option<String> {
     if name.trim().is_empty() {
@@ -44,10 +69,14 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         return Ok(to);
     }
     // A change of case alone is the same file on a case-insensitive disk.
-    if to.exists() && !old.eq_ignore_ascii_case(name) {
+    let same_file = old.eq_ignore_ascii_case(name);
+    if to.exists() && !same_file {
         return Err(format!("{name} already exists"));
     }
-    when_free(|| std::fs::rename(path, &to)).map_err(|e| format!("Could not rename: {e}"))?;
+    when_free(|| if same_file { std::fs::rename(path, &to) } else { rename_new(path, &to) }).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("{name} already exists"),
+        _ => format!("Could not rename: {e}"),
+    })?;
     Ok(to)
 }
 
@@ -79,10 +108,7 @@ pub fn copy_then_delete(from: &Path, to: &Path) -> std::io::Result<()> {
     let name = to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let part = (0..).map(|n| to.with_file_name(format!("{name}.{}-{n}.part", std::process::id()))).find(|p| !p.exists()).unwrap_or_else(|| to.with_extension("part"));
     let done = std::fs::copy(from, &part).and_then(|_| {
-        if to.exists() {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "The name is taken"));
-        }
-        std::fs::rename(&part, to)
+        rename_new(&part, to)
     });
     if let Err(e) = done {
         let _ = std::fs::remove_file(&part);
@@ -107,7 +133,7 @@ pub fn when_free<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Resu
 }
 
 fn move_one(from: &Path, to: &Path) -> std::io::Result<()> {
-    match when_free(|| std::fs::rename(from, to)) {
+    match when_free(|| rename_new(from, to)) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_then_delete(from, to),
         r => r,
     }
@@ -208,6 +234,28 @@ mod tests {
         });
         assert_eq!(rename(&d.join("a.mp4"), "b.mp4").unwrap(), d.join("b.mp4"));
         other.join().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rename_new_leaves_a_taken_name_alone() {
+        let d = temp_dir("new");
+        let (a, b, c) = (d.join("a"), d.join("b"), d.join("c"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"theirs").unwrap();
+        assert_eq!(rename_new(&a, &b).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"a".to_vec(), b"theirs".to_vec()));
+        rename_new(&a, &c).unwrap();
+        assert!(!a.exists() && std::fs::read(&c).unwrap() == b"a");
+        // A read-only file moves too, and ends up under one name.
+        let mut p = std::fs::metadata(&c).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&c, p.clone()).unwrap();
+        rename_new(&c, &a).unwrap();
+        assert!(a.exists() && !c.exists());
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&a, p).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

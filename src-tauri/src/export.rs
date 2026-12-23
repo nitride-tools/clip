@@ -117,10 +117,23 @@ fn stage_for(plan: &Plan, pass: usize, retry: u32) -> String {
 /// Move `from` to `to`. On another drive the copy is made under a `.part` name and renamed when
 /// complete, so a full disk never leaves a cut-off file that looks finished.
 pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    match crate::files::rename_new(from, to) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => crate::files::copy_then_delete(from, to),
+        r => r,
     }
-    crate::files::copy_then_delete(from, to)
+}
+
+/// Move the finished file into `dir` under `stem`, or `stem-2`, … if that is taken, also when
+/// another program takes the name at this very moment.
+pub fn place(from: &Path, dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf> {
+    let mut tries = 0;
+    loop {
+        let to = plan::unique_path(dir, stem, ext, |p| p.exists());
+        match move_file(from, &to) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 20 => tries += 1,
+            r => return r.map(|()| to),
+        }
+    }
 }
 
 /// Run a whole export. `work` is a fresh per-job directory (passlogs, partial output); it is
@@ -403,8 +416,7 @@ async fn run_source(
             }
         };
         std::fs::create_dir_all(out_dir).map_err(|e| RunError::msg(format!("Cannot create {}: {e}", out_dir.display())))?;
-        let output = plan::unique_path(out_dir, stem, plan.ext, |p| p.exists());
-        move_file(&work.join(format!("output.{}", plan.ext)), &output).map_err(|e| RunError::msg(format!("Cannot save {}: {e}", output.display())))?;
+        let output = place(&work.join(format!("output.{}", plan.ext)), out_dir, stem, plan.ext).map_err(|e| RunError::msg(format!("Cannot save in {}: {e}", out_dir.display())))?;
         let encoder = match &plan.encoder {
             Some(e) => format!("{} ({})", e, plan::encoder_label(e)),
             None => plan.summary.encoder.clone(),
