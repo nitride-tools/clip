@@ -663,6 +663,33 @@ async fn probe_for(state: &AppState, path: &Path) -> Res<Probe> {
     Ok(p)
 }
 
+/// Past this the estimate stays the average-bitrate one: reading it would slow the preview down.
+const MEASURE_LIMIT: u64 = 128_000_000;
+
+/// The plan for `o`, with a stream copy's size taken from the packets it would copy (the file's
+/// average bitrate is far off for a short range, which starts at the keyframe before it).
+async fn plan_measured(state: &AppState, probe: &Probe, path: &Path, o: &ExportOptions, caps: &Caps) -> Result<plan::Plan, String> {
+    let mut plan = plan::build(probe, o, caps)?;
+    let Some(guess) = plan.summary.copy_bytes else { return Ok(plan) };
+    let wanted = o.goal == plan::Goal::Copy || plan.target_bytes.is_some_and(|t| guess <= t.saturating_mul(3));
+    if wanted && guess <= MEASURE_LIMIT {
+        if let Ok(t) = tools_ready(state).await {
+            if let Some(bytes) = copied_bytes(&t.ffprobe, probe, path, o.start, o.end, o.audio.as_deref()).await {
+                plan.measured_copy(bytes);
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// Video plus the ticked share of the audio between `start` and `end`.
+async fn copied_bytes(ffprobe: &Path, probe: &Probe, path: &Path, start: f64, end: f64, audio: Option<&[usize]>) -> Option<u64> {
+    let (v, a) = probe::packet_bytes(ffprobe, path, probe.start_time, start, end).await?;
+    let all = probe.audio.len();
+    let ticked = audio.map_or(all, |t| t.len().min(all));
+    Some(v + if all > 0 { a * ticked as u64 / all as u64 } else { 0 })
+}
+
 fn preview_of(r: Result<plan::Plan, String>, input: &Path) -> PlanPreview {
     match r {
         Ok(p) => PlanPreview { ext: Some(p.ext), command: Some(p.command_line(input, Path::new(&format!("output.{}", p.ext)))), summary: Some(p.summary), error: None },
@@ -675,7 +702,8 @@ fn preview_of(r: Result<plan::Plan, String>, input: &Path) -> PlanPreview {
 async fn plan_export(state: State<'_, AppState>, path: String, options: ExportOptions) -> Res<PlanPreview> {
     let probe = probe_for(&state, Path::new(&path)).await?;
     let caps = lock(&state.caps).clone();
-    Ok(preview_of(plan::build(&probe, &options, &caps), Path::new(&path)))
+    let input = Path::new(&path);
+    Ok(preview_of(plan_measured(&state, &probe, input, &options, &caps).await, input))
 }
 
 /// A range of the open file, in seconds.
@@ -694,10 +722,13 @@ struct Span {
 async fn plan_segments(state: State<'_, AppState>, path: String, ranges: Vec<Span>, options: ExportOptions) -> Res<Vec<PlanPreview>> {
     let probe = probe_for(&state, Path::new(&path)).await?;
     let caps = lock(&state.caps).clone();
-    Ok(ranges
-        .iter()
-        .map(|r| preview_of(plan::build(&probe, &ExportOptions { start: r.start, end: r.end, playback_speed: r.speed, volume: r.volume, ..options.clone() }, &caps), Path::new(&path)))
-        .collect())
+    let input = Path::new(&path);
+    let mut out = Vec::with_capacity(ranges.len());
+    for r in &ranges {
+        let o = ExportOptions { start: r.start, end: r.end, playback_speed: r.speed, volume: r.volume, ..options.clone() };
+        out.push(preview_of(plan_measured(&state, &probe, input, &o, &caps).await, input));
+    }
+    Ok(out)
 }
 
 /// What exporting each of `paths` whole would do: one preview per file (an unreadable file gets its error).
@@ -730,7 +761,21 @@ async fn plan_join(state: State<'_, AppState>, pieces: Vec<plan::Piece>, options
     let caps = lock(&state.caps).clone();
     let refs: Vec<&Probe> = probes.iter().collect();
     let input = pieces.first().map(|p| p.input.clone()).unwrap_or_default();
-    Ok(preview_of(plan::build_join(&pieces, &refs, &options, &caps), &input))
+    let mut plan = plan::build_join(&pieces, &refs, &options, &caps);
+    if let Ok(p) = &mut plan {
+        if options.goal == plan::Goal::Copy && p.summary.copy_bytes.is_some_and(|b| b <= MEASURE_LIMIT) {
+            let t = tools_ready(&state).await?;
+            let mut total = Some(0);
+            for (piece, probe) in pieces.iter().zip(&probes) {
+                let bytes = copied_bytes(&t.ffprobe, probe, &piece.input, piece.start, piece.end, options.audio.as_deref()).await;
+                total = total.zip(bytes).map(|(a, b)| a + b);
+            }
+            if let Some(bytes) = total {
+                p.measured_copy(bytes);
+            }
+        }
+    }
+    Ok(preview_of(plan, &input))
 }
 
 #[derive(Serialize, Clone)]

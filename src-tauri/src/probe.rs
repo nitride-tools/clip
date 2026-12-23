@@ -159,6 +159,34 @@ pub fn parse(json: &str) -> Result<Probe, String> {
     })
 }
 
+/// Bytes a stream copy of `start..end` (file-relative seconds) would read: (video, audio). The
+/// demuxer starts at the keyframe before `start`, as the copy itself does; nothing is decoded.
+pub async fn packet_bytes(ffprobe: &Path, input: &Path, start_time: f64, start: f64, end: f64) -> Option<(u64, u64)> {
+    let interval = format!("{:.3}%{:.3}", start_time + start, start_time + end);
+    let fut = command(ffprobe)
+        .args(["-v", "error", "-read_intervals", &interval, "-show_entries", "packet=codec_type,size", "-of", "compact=p=0"])
+        .arg(input)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(20), fut).await.ok()?.ok()?;
+    let sum = sum_packets(&String::from_utf8_lossy(&out.stdout));
+    (out.status.success() && sum.0 > 0).then_some(sum)
+}
+
+/// `codec_type=video|size=123` lines added up.
+fn sum_packets(text: &str) -> (u64, u64) {
+    let mut sum = (0u64, 0u64);
+    for line in text.lines() {
+        let field = |key: &str| line.trim().split('|').find_map(|f| f.strip_prefix(key));
+        let Some(size) = field("size=").and_then(|s| s.parse::<u64>().ok()) else { continue };
+        match field("codec_type=") {
+            Some("video") => sum.0 += size,
+            Some("audio") => sum.1 += size,
+            _ => {}
+        }
+    }
+    sum
+}
+
 pub async fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
     let fut = command(ffprobe)
         .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
@@ -183,6 +211,13 @@ pub async fn probe(ffprobe: &Path, input: &Path) -> Result<Probe, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_sizes_add_up_by_kind() {
+        let text = "codec_type=video|size=100\r\ncodec_type=audio|size=7|\ncodec_type=video|size=1\ncodec_type=data|size=9\n";
+        assert_eq!(sum_packets(text), (101, 7));
+        assert_eq!(sum_packets(""), (0, 0));
+    }
 
     #[test]
     fn video_fixture() {

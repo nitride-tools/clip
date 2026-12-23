@@ -30,10 +30,11 @@ pub fn grab_args(input: &Path, t: f64, output: &Path) -> Vec<OsString> {
     a
 }
 
-/// For a time at or past the last frame: the first frame of the final half second.
+/// For a time at or past the last frame: the last frame. Every frame of the final three seconds is
+/// written over the same file (the video may end well before the container says the file does).
 pub fn grab_end_args(input: &Path, output: &Path) -> Vec<OsString> {
-    let mut a = osargs!["-hide_banner", "-nostdin", "-y", "-v", "error", "-sseof", "-0.5"];
-    a.extend(osargs!["-i", input, "-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn", "-update", "1", "-f", "image2", output]);
+    let mut a = osargs!["-hide_banner", "-nostdin", "-y", "-v", "error", "-sseof", "-3"];
+    a.extend(osargs!["-i", input, "-map", "0:v:0", "-an", "-sn", "-dn", "-update", "1", "-f", "image2", output]);
     a
 }
 
@@ -51,7 +52,7 @@ mod tests {
         assert_eq!(grab_stem(Path::new("/v/boss fight.mkv"), 83.4), "boss fight-1m23.4s");
         let a: Vec<String> = grab_args(Path::new("/v/a.mp4"), 12.3456, Path::new("/w/o.png")).iter().map(|s| s.to_string_lossy().into_owned()).collect();
         let e: Vec<String> = grab_end_args(Path::new("/v/a.mp4"), Path::new("/w/o.png")).iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert!(e.join(" ").contains("-sseof -0.5 -i /v/a.mp4"));
+        assert!(e.join(" ").contains("-sseof -3 -i /v/a.mp4"));
         assert_eq!(a.join(" "), "-hide_banner -nostdin -y -v error -ss 12.346 -i /v/a.mp4 -map 0:v:0 -frames:v 1 -an -sn -dn -update 1 -f image2 /w/o.png");
     }
 }

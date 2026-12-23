@@ -145,6 +145,29 @@ async fn stream_copy_trim() {
 }
 
 #[tokio::test]
+async fn a_stream_copy_states_the_size_it_makes() {
+    let Some((t, caps, f)) = setup().await else { return };
+    let p = probe::probe(&t.ffprobe, &f.clip).await.unwrap();
+    // Keyframes every 2 s: a copy of 3.5-5.5 starts at 2 s and weighs far more than its share.
+    let o = opts(3.5, 5.5, Goal::Copy, Format::Mp4H264);
+    let (v, a) = probe::packet_bytes(&t.ffprobe, &f.clip, p.start_time, 3.5, 5.5).await.unwrap();
+    let (out, _, _) = export(&t, &caps, &f.clip, o, "measured").await.unwrap();
+    let off = (out.size as f64 - (v + a) as f64).abs() / out.size as f64;
+    assert!(off < 0.05, "stated {} made {}", v + a, out.size);
+}
+
+#[tokio::test]
+async fn a_frame_past_the_end_of_the_video_is_the_last_one() {
+    let Some((t, _, f)) = setup().await else { return };
+    // The audio outlasts the picture by 1.5 s, so the container is longer than the video.
+    let input = f.dir.join("long audio.mkv");
+    ff(&t.ffmpeg, &["-f", "lavfi", "-i", "color=red:size=320x240:rate=30:duration=2", "-f", "lavfi", "-i", "sine=duration=3.5", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"], &input);
+    let out = f.dir.join("last.png");
+    proc::run_quiet(&t.ffmpeg, &crate::grab::grab_end_args(&input, &out), std::time::Duration::from_secs(30)).await.unwrap();
+    assert!(out.is_file());
+}
+
+#[tokio::test]
 async fn every_available_format() {
     let Some((t, caps, f)) = setup().await else { return };
     let q = Goal::Quality { level: Level::Low };

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/label";
 import { Badge, Spinner } from "@/components/ui/misc";
 import { Switch } from "@/components/ui/switch";
+import { Why } from "@/components/ui/tooltip";
 import { Segmented } from "@/components/ui/tabs";
 import { parseHex, PRESETS, resolveAccent } from "@/lib/accent";
 import { api, type AppInfo, errorText, type Settings, type ToolsStatus, type UpdateStatus } from "@/lib/api";
@@ -87,10 +88,12 @@ function UpdateRow({ version }: { version: string }) {
           Release page
         </Button>
       )}
-      <Button size="sm" disabled={busy} onClick={() => void check()}>
-        {busy ? <Spinner /> : <RefreshCw />}
-        Check for updates
-      </Button>
+      <Why reason={busy ? "Checking" : null}>
+        <Button size="sm" disabled={busy} onClick={() => void check()}>
+          {busy ? <Spinner /> : <RefreshCw />}
+          Check for updates
+        </Button>
+      </Why>
     </SettingRow>
   );
 }

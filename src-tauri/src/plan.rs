@@ -859,6 +859,9 @@ pub struct Summary {
     pub estimate_exact: bool,
     /// Stream-copying the selection would already fit the size goal.
     pub copy_fits: bool,
+    /// The copy would be an MP4 (the other half of `copy_fits`).
+    #[serde(skip)]
+    pub copy_mp4: bool,
     pub copy_bytes: Option<u64>,
 }
 
@@ -1361,6 +1364,23 @@ struct Join<'a> {
 }
 
 /// Build the plan for `opts` on the file described by `p`.
+/// Whether `bytes` copied as they are stay safely under a size goal.
+fn fits(bytes: u64, target: u64) -> bool {
+    bytes as f64 <= target as f64 * SAFETY
+}
+
+impl Plan {
+    /// Replace the average-bitrate guess of a stream copy's size with what the packets weigh.
+    pub fn measured_copy(&mut self, bytes: u64) {
+        self.summary.copy_bytes = Some(bytes);
+        match self.target_bytes {
+            Some(t) => self.summary.copy_fits = self.summary.copy_mp4 && fits(bytes, t),
+            None if self.summary.action == "Stream copy" => self.summary.estimated_bytes = Some(bytes),
+            None => {}
+        }
+    }
+}
+
 pub fn build(p: &Probe, o: &ExportOptions, caps: &Caps) -> Result<Plan, String> {
     build_inner(p, o, caps, None)
 }
@@ -2190,7 +2210,8 @@ fn build_inner(p: &Probe, o: &ExportOptions, caps: &Caps, join: Option<Join>) ->
                 Some(a) if a.maps.len() == a.tracks.len() => a.tracks.iter().map(|i| p.audio[*i].codec.as_str()).collect(),
                 _ => vec![],
             };
-            plan.summary.copy_fits = copy_bytes.is_some_and(|b| (b as f64) <= target.unwrap_or(0) as f64 * SAFETY) && copy_container(p, &copied_audio) == "mp4";
+            plan.summary.copy_mp4 = copy_container(p, &copied_audio) == "mp4";
+            plan.summary.copy_fits = plan.summary.copy_mp4 && copy_bytes.is_some_and(|b| fits(b, target.unwrap_or(0)));
             plan.two_pass = two_pass(&enc);
             pick
         }

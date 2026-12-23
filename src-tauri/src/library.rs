@@ -556,13 +556,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A handle that can set a folder's times. Windows needs backup semantics to open a folder.
+    fn open_dir(path: &Path) -> std::fs::File {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).unwrap()
+        }
+        #[cfg(not(windows))]
+        std::fs::File::open(path).unwrap()
+    }
+
     #[test]
     fn folders_sort_by_name_or_date() {
         let dir = crate::testutil::temp_dir("fsort");
         for (n, age) in [("B 10", 300), ("b 2", 100), ("A", 200)] {
             std::fs::create_dir(dir.join(n)).unwrap();
             let t = SystemTime::now() - Duration::from_secs(age);
-            std::fs::File::open(dir.join(n)).unwrap().set_modified(t).unwrap();
+            open_dir(&dir.join(n)).set_modified(t).unwrap();
         }
         let get = |key, desc| {
             list_dir(&dir, Sort { key, desc }, NO_LEN).unwrap().folders.iter().map(|f| file_name(&f.path).to_string()).collect::<Vec<_>>()
