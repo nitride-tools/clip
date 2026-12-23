@@ -113,13 +113,13 @@ fn stage_for(plan: &Plan, pass: usize, retry: u32) -> String {
     }
 }
 
-/// Move `from` to `to`, copying when they are on different drives.
+/// Move `from` to `to`. On another drive the copy is made under a `.part` name and renamed when
+/// complete, so a full disk never leaves a cut-off file that looks finished.
 pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to)?;
-    std::fs::remove_file(from)
+    crate::files::copy_then_delete(from, to)
 }
 
 /// Run a whole export. `work` is a fresh per-job directory (passlogs, partial output); it is

@@ -74,8 +74,10 @@ pub struct MoveReport {
 
 /// Copy to a part file beside the destination, then rename it into place, then remove the source.
 /// For a move across drives, where a plain rename is refused.
-fn copy_then_delete(from: &Path, to: &Path) -> std::io::Result<()> {
-    let part = to.with_file_name(format!("{}.part", to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+pub fn copy_then_delete(from: &Path, to: &Path) -> std::io::Result<()> {
+    // A name nothing has: a browser's half-downloaded `name.mp4.part` may be sitting right there.
+    let name = to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let part = (0..).map(|n| to.with_file_name(format!("{name}.{}-{n}.part", std::process::id()))).find(|p| !p.exists()).unwrap_or_else(|| to.with_extension("part"));
     let done = std::fs::copy(from, &part).and_then(|_| {
         if to.exists() {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "The name is taken"));
@@ -216,12 +218,17 @@ mod tests {
         copy_then_delete(&d.join("a.mp4"), &d.join("b.mp4")).unwrap();
         assert!(!d.join("a.mp4").exists());
         assert_eq!(std::fs::read(d.join("b.mp4")).unwrap(), b"data");
-        assert!(!d.join("b.mp4.part").exists());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no part file stays");
         // The name appearing meanwhile is not overwritten, the source stays, the part file goes.
         std::fs::write(d.join("c.mp4"), b"src").unwrap();
         std::fs::write(d.join("b.mp4"), b"theirs").unwrap();
         assert!(copy_then_delete(&d.join("c.mp4"), &d.join("b.mp4")).is_err());
-        assert!(d.join("c.mp4").exists() && !d.join("b.mp4.part").exists());
+        assert!(d.join("c.mp4").exists());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "no part file stays");
+        // Somebody else's part file is left alone.
+        std::fs::write(d.join("e.mp4.part"), b"download").unwrap();
+        copy_then_delete(&d.join("c.mp4"), &d.join("e.mp4")).unwrap();
+        assert_eq!(std::fs::read(d.join("e.mp4.part")).unwrap(), b"download");
         assert_eq!(std::fs::read(d.join("b.mp4")).unwrap(), b"theirs");
         let _ = std::fs::remove_dir_all(&d);
     }
