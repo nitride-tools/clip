@@ -78,6 +78,8 @@ struct AppState {
     cache: Cache,
     tools: Mutex<Option<Tools>>,
     caps: Mutex<Caps>,
+    /// Held while ffmpeg is being checked (`tools_status`).
+    detecting: tokio::sync::Mutex<()>,
     probes: Mutex<HashMap<PathBuf, (FileStamp, Probe)>>,
     pending_open: Mutex<Vec<String>>,
     /// When a file was last opened; background thumbnail work waits until playback has started.
@@ -250,6 +252,7 @@ struct ToolsStatus {
 
 #[tauri::command]
 async fn tools_status(state: State<'_, AppState>) -> Res<ToolsStatus> {
+    let _detecting = state.detecting.lock().await;
     let custom = lock(&state.settings).ffmpeg_path.clone();
     let managed = tools::managed_dir(&state.data_dir);
     let row = fetch::current_row();
@@ -287,6 +290,16 @@ async fn tools_status(state: State<'_, AppState>) -> Res<ToolsStatus> {
         }
     }
     Ok(status)
+}
+
+/// What ffmpeg can do, once it has been checked. A file opened at launch is planned before the
+/// check (GPU test encodes) is through, and must not be told its encoders are missing.
+async fn caps_ready(state: &State<'_, AppState>) -> Caps {
+    drop(state.detecting.lock().await);
+    if lock(&state.caps).encoders.is_empty() {
+        let _ = tools_status(state.clone()).await;
+    }
+    lock(&state.caps).clone()
 }
 
 #[tauri::command]
@@ -705,7 +718,7 @@ fn preview_of(r: Result<plan::Plan, String>, input: &Path) -> PlanPreview {
 #[tauri::command]
 async fn plan_export(state: State<'_, AppState>, path: String, options: ExportOptions) -> Res<PlanPreview> {
     let probe = probe_for(&state, Path::new(&path)).await?;
-    let caps = lock(&state.caps).clone();
+    let caps = caps_ready(&state).await;
     let input = Path::new(&path);
     Ok(preview_of(plan_measured(&state, &probe, input, &options, &caps).await, input))
 }
@@ -725,7 +738,7 @@ struct Span {
 #[tauri::command]
 async fn plan_segments(state: State<'_, AppState>, path: String, ranges: Vec<Span>, options: ExportOptions) -> Res<Vec<PlanPreview>> {
     let probe = probe_for(&state, Path::new(&path)).await?;
-    let caps = lock(&state.caps).clone();
+    let caps = caps_ready(&state).await;
     let input = Path::new(&path);
     let mut out = Vec::with_capacity(ranges.len());
     for r in &ranges {
@@ -738,7 +751,7 @@ async fn plan_segments(state: State<'_, AppState>, path: String, ranges: Vec<Spa
 /// What exporting each of `paths` whole would do: one preview per file (an unreadable file gets its error).
 #[tauri::command]
 async fn plan_files(state: State<'_, AppState>, paths: Vec<String>, options: ExportOptions) -> Res<Vec<PlanPreview>> {
-    let caps = lock(&state.caps).clone();
+    let caps = caps_ready(&state).await;
     let mut out = Vec::with_capacity(paths.len());
     for path in &paths {
         out.push(match probe_for(&state, Path::new(path)).await {
@@ -762,7 +775,7 @@ async fn probes_for(state: &AppState, pieces: &[plan::Piece]) -> Res<Vec<Probe>>
 #[tauri::command]
 async fn plan_join(state: State<'_, AppState>, pieces: Vec<plan::Piece>, options: ExportOptions) -> Res<PlanPreview> {
     let probes = probes_for(&state, &pieces).await?;
-    let caps = lock(&state.caps).clone();
+    let caps = caps_ready(&state).await;
     let refs: Vec<&Probe> = probes.iter().collect();
     let input = pieces.first().map(|p| p.input.clone()).unwrap_or_default();
     let mut plan = plan::build_join(&pieces, &refs, &options, &caps);
@@ -870,9 +883,9 @@ fn pump(app: &AppHandle) {
 }
 
 /// Plan and snapshot a job, reserve its output names and queue it. Returns its id.
-async fn enqueue(app: AppHandle, state: &AppState, job: Job, options: ExportOptions, name: String, summary: String) -> Res<String> {
+async fn enqueue(app: AppHandle, state: &State<'_, AppState>, job: Job, options: ExportOptions, name: String, summary: String) -> Res<String> {
     let tools = ffmpeg_tools(state)?;
-    let caps = lock(&state.caps).clone();
+    let caps = caps_ready(&state).await;
     // Plan everything now so a bad option fails before any work starts.
     let ext = match &job {
         Job::One { probe, .. } => plan::build(probe, &options, &caps)?.ext,
@@ -1306,6 +1319,7 @@ pub fn run() {
                 cache,
                 tools: Mutex::new(None),
                 caps: Mutex::new(Caps::default()),
+                detecting: tokio::sync::Mutex::new(()),
                 probes: Mutex::new(HashMap::new()),
                 pending_open: Mutex::new(initial.iter().map(|p| path_string(p)).collect()),
                 last_open: Mutex::new(None),
